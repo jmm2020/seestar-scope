@@ -122,6 +122,7 @@ All env vars override their `config.toml` counterparts.
 | `SUPABASE_URL` | `""` | Supabase project URL (`https://<ref>.supabase.co`); auth disabled (silent failure) when unset. See `docs/auth-billing-setup.md` §1 |
 | `SUPABASE_ANON_KEY` | `""` | Supabase anon/public key; auth disabled when unset |
 | `SUPABASE_JWT_SECRET` | `""` | JWT secret for server-side token verification (backend only) |
+| `AUTH_DISABLED` | `false` | Local dev only: when truthy (`true`/`1`/`yes`/`on`) the Streamlit UI skips the auth gate and logs a warning. Unset/false keeps auth required. UI gate only — backend `:8503` is unaffected |
 | `SUPABASE_SERVICE_ROLE_KEY` | `""` | Supabase service role key; bypasses RLS — backend only. Required by webhook handler to call `auth.admin.update_user_by_id()`. See `docs/auth-billing-setup.md` §1 |
 | `PORTAL_URL` | `http://localhost:8502` | Public base URL of the Streamlit portal; used as OAuth callback redirect root and as the base for Stripe checkout success/cancel URLs and billing portal return URL. **Must be set on Jetson** to the Cloudflare public hostname, e.g. `https://<tunnel>.trycloudflare.com` |
 | `STRIPE_SECRET_KEY` | `""` | Stripe API secret key (`sk_test_...` in test mode). Required for Checkout and Customer Portal session creation. If unset, billing UI degrades silently (all Stripe calls return `None`). |

@@ -3,8 +3,9 @@
 Main Streamlit entry point with sidebar navigation and page routing.
 """
 
-import streamlit as st
 import logging
+
+import streamlit as st
 
 from config_loader import load_config
 from clients.alpaca_client import AlpacaClient
@@ -16,6 +17,7 @@ from views.theme import (
     render_nav_radio,
 )
 from auth import session as auth_session
+from auth.bypass import account_gate_required, is_auth_disabled
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -33,7 +35,13 @@ inject_cosmic_css()
 
 # --- Auth gate — unauthenticated visitors land on the account page ---
 
-if not auth_session.is_authenticated():
+if is_auth_disabled():
+    logger.warning(
+        "AUTH_DISABLED is set — authentication gate bypassed. "
+        "Intended for local development only; do not use in production."
+    )
+
+if account_gate_required(auth_session.is_authenticated()):
     from pages.account import render_account
 
     render_account()
