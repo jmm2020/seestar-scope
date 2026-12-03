@@ -54,6 +54,8 @@ docker compose logs -f
 > Follow `docs/auth-billing-setup.md` §1 to provision a free Supabase project and capture
 > `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_JWT_SECRET`. Without them the
 > login form will appear but all submissions will silently fail.
+> For local development without Supabase, set `AUTH_DISABLED=true` in `.env` to
+> bypass the Streamlit auth gate (dev only — never in production).
 
 ## Quick Start — Workstation Dev
 
@@ -72,6 +74,8 @@ streamlit run app.py --server.port 8502
 > Follow `docs/auth-billing-setup.md` §1 to provision a free Supabase project and capture
 > `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_JWT_SECRET`. Without them the
 > login form will appear but all submissions will silently fail.
+> For local development without Supabase, set `AUTH_DISABLED=true` in `.env` to
+> bypass the Streamlit auth gate (dev only — never in production).
 
 ## Quick Start — Jetson Deploy
 
