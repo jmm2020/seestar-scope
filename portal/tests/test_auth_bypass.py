@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import auth.bypass as bypass  # noqa: E402
+from auth import bypass
 
 
 @pytest.fixture(autouse=True)

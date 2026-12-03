@@ -3,8 +3,9 @@
 Main Streamlit entry point with sidebar navigation and page routing.
 """
 
-import streamlit as st
 import logging
+
+import streamlit as st
 
 from config_loader import load_config
 from clients.alpaca_client import AlpacaClient
