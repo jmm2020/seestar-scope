@@ -1,0 +1,3 @@
+settings:
+  merge_lane: manual
+  protected_paths: "deploy/**,.archon/**,portal/auth/**,portal/billing/**,**/docker-compose*.yml"
