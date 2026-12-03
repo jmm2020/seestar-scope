@@ -29,6 +29,22 @@ except ValueError:
     logger.warning("SCOPE_VERIFY_TIMEOUT is not a valid integer; defaulting to 15s")
     VERIFY_TIMEOUT_S = 15
 
+# Mount-control success messages are queued here on click and rendered after the
+# st.rerun() that refreshes the position panel, so they survive the rerun.
+_MOUNT_FLASH_KEY = "goto_mount_flash"
+
+
+def _set_mount_flash(message: str) -> None:
+    """Queue a success message to render after the next rerun."""
+    st.session_state[_MOUNT_FLASH_KEY] = message
+
+
+def _render_mount_flash() -> None:
+    """Render and clear any queued mount-control success message."""
+    message = st.session_state.pop(_MOUNT_FLASH_KEY, None)
+    if message:
+        st.success(message)
+
 
 def _seestar_action(method: str, params: dict = None, async_mode: bool = True) -> dict:
     """Send a JSON-RPC command to the Seestar via seestar_alp's action endpoint.
@@ -358,6 +374,7 @@ def _render_mount_controls(alpaca):
         "Unpark before slewing. Park stows the arm. Find Home re-references the "
         "mount. Tracking compensates for Earth's rotation."
     )
+    _render_mount_flash()
     col_open, col_park, col_home, col_track = st.columns(4)
     with col_open:
         if st.button(
@@ -376,7 +393,7 @@ def _render_mount_controls(alpaca):
                         lambda s: s.get("at_park", True) is False,
                     )
                 if transitioned:
-                    st.success("Scope unparked — ready to slew.")
+                    _set_mount_flash("Scope unparked — ready to slew.")
                     st.rerun()
                 else:
                     st.warning(
@@ -400,7 +417,7 @@ def _render_mount_controls(alpaca):
                         lambda s: s.get("at_park", False) is True,
                     )
                 if transitioned:
-                    st.success("Scope parked — arm is closed.")
+                    _set_mount_flash("Scope parked — arm is closed.")
                     st.rerun()
                 else:
                     st.warning(
@@ -424,7 +441,7 @@ def _render_mount_controls(alpaca):
                         lambda s: s.get("at_home", False) is True,
                     )
                 if transitioned:
-                    st.success("Scope is at home.")
+                    _set_mount_flash("Scope is at home.")
                     st.rerun()
                 else:
                     st.warning("Find Home accepted but at_home state hasn't reported True yet.")
@@ -445,7 +462,7 @@ def _render_mount_controls(alpaca):
         ):
             resp = alpaca.set_tracking(not tracking)
             if resp.success:
-                st.success(f"Tracking {'enabled' if not tracking else 'disabled'}")
+                _set_mount_flash(f"Tracking {'enabled' if not tracking else 'disabled'}")
                 st.rerun()
             else:
                 st.error(f"Tracking toggle failed: {resp.error_message}")
