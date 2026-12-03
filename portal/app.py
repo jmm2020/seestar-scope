@@ -16,6 +16,7 @@ from views.theme import (
     render_nav_radio,
 )
 from auth import session as auth_session
+from auth.bypass import account_gate_required, is_auth_disabled
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -33,7 +34,13 @@ inject_cosmic_css()
 
 # --- Auth gate — unauthenticated visitors land on the account page ---
 
-if not auth_session.is_authenticated():
+if is_auth_disabled():
+    logger.warning(
+        "AUTH_DISABLED is set — authentication gate bypassed. "
+        "Intended for local development only; do not use in production."
+    )
+
+if account_gate_required(auth_session.is_authenticated()):
     from pages.account import render_account
 
     render_account()

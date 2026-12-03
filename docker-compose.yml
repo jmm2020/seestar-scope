@@ -76,6 +76,7 @@ services:
       - BACKEND_URL=${BACKEND_URL:-http://seestar-portal-backend:8503}
       - ALP_HOST=seestar-alp
       - ALP_PORT=5555
+      - AUTH_DISABLED=${AUTH_DISABLED:-false}
     volumes:
       - sessions-data:/app/sessions
     depends_on:
