@@ -14,3 +14,11 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 def is_auth_disabled() -> bool:
     """Return True only when AUTH_DISABLED is set to an explicit truthy value."""
     return os.environ.get("AUTH_DISABLED", "").strip().lower() in _TRUTHY
+
+
+def account_gate_required(authenticated: bool) -> bool:
+    """Return True when the account-page gate should block access.
+
+    The gate blocks only an unauthenticated visitor while the bypass is off.
+    """
+    return not authenticated and not is_auth_disabled()

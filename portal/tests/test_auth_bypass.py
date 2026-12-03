@@ -30,3 +30,21 @@ def test_disabled_true_for_truthy_values(monkeypatch, value):
 def test_disabled_false_for_non_truthy_values(monkeypatch, value):
     monkeypatch.setenv("AUTH_DISABLED", value)
     assert bypass.is_auth_disabled() is False
+
+
+def test_gate_blocks_unauthenticated_by_default():
+    assert bypass.account_gate_required(authenticated=False) is True
+
+
+def test_gate_allows_authenticated_by_default():
+    assert bypass.account_gate_required(authenticated=True) is False
+
+
+def test_gate_allows_unauthenticated_when_disabled(monkeypatch):
+    monkeypatch.setenv("AUTH_DISABLED", "true")
+    assert bypass.account_gate_required(authenticated=False) is False
+
+
+def test_gate_still_allows_authenticated_when_disabled(monkeypatch):
+    monkeypatch.setenv("AUTH_DISABLED", "true")
+    assert bypass.account_gate_required(authenticated=True) is False
