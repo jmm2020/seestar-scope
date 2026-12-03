@@ -7,7 +7,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import requests
-from views.goto import _check_alp_reachable
+from views.goto import _check_alp_reachable, _render_mount_controls, _MOUNT_FLASH_KEY
 from views.slew_helpers import poll_state_transition as _poll_state_transition
 
 
@@ -94,3 +94,44 @@ def test_poll_fail_closed_on_absent_keys():
             alpaca, lambda s: s.get("at_park", False) is True, timeout_s=10
         )
     assert result is True
+
+
+# --- mount-control flash-message tests ---
+
+
+def _mount_st_mock():
+    """A mock of views.goto.st with a real session_state dict and column/spinner CMs."""
+    st = MagicMock()
+    st.session_state = {}
+    st.columns.return_value = [MagicMock() for _ in range(4)]
+    st.spinner.return_value = MagicMock()
+    return st
+
+
+def test_unpark_success_flash_survives_rerun():
+    """The unpark confirmation is deferred past st.rerun() and renders on the next run."""
+    alpaca = MagicMock()
+    alpaca.unpark.return_value.success = True
+    alpaca.get_telescope_status.return_value = {"tracking": False}
+
+    st = _mount_st_mock()
+
+    with patch("views.goto.st", st), patch(
+        "views.goto.poll_state_transition", return_value=True
+    ):
+        # Phase 1 (click): Unpark pressed, other three buttons not pressed.
+        st.button.side_effect = [True, False, False, False]
+        _render_mount_controls(alpaca)
+
+        st.success.assert_not_called()
+        assert st.session_state[_MOUNT_FLASH_KEY] == "Scope unparked — ready to slew."
+        st.rerun.assert_called_once()
+
+        # Phase 2 (rerun): no buttons pressed; the queued flash renders once and clears.
+        st.success.reset_mock()
+        st.rerun.reset_mock()
+        st.button.side_effect = [False, False, False, False]
+        _render_mount_controls(alpaca)
+
+        st.success.assert_called_once_with("Scope unparked — ready to slew.")
+        assert _MOUNT_FLASH_KEY not in st.session_state
