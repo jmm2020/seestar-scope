@@ -4,13 +4,16 @@ Provides blind and hint-based plate solving to verify telescope pointing accurac
 Shows solved RA/Dec, field rotation, pixel scale, and offset from expected position.
 """
 
-import os
-import streamlit as st
-import requests
-from datetime import datetime
-from typing import Dict, Any, Optional
 import logging
+import os
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Dict, Optional
+
+import requests
+import streamlit as st
+
+from views.theme import render_page_header
 
 logger = logging.getLogger(__name__)
 
@@ -18,26 +21,55 @@ logger = logging.getLogger(__name__)
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
 
 
-def render_platesolve():
+def render_platesolve(alpaca=None):
     """Main plate solving view rendering function."""
-    st.title("🎯 Plate Solving")
-    st.markdown("Astrometric plate solving to verify telescope pointing accuracy")
+    render_page_header(
+        "\U0001f5fa\ufe0f Plate Solving",
+        "Verify where the telescope actually pointed, via ASTAP.",
+    )
 
     # Check backend connectivity
     if not check_backend_health():
         st.error(
-            f"⚠️ Backend API is not reachable at {BACKEND_URL}. Start the FastAPI backend first."
+            f"\u26a0\ufe0f Backend API is not reachable at {BACKEND_URL}. "
+            "Start it with `docker compose up -d seestar-portal-backend`."
         )
-        st.code("cd backend && uvicorn main:app --host 0.0.0.0 --port 8503", language="bash")
         return
 
     col1, col2 = st.columns(2)
 
     with col1:
-        render_solve_controls()
+        render_solve_controls(alpaca)
 
     with col2:
         render_session_history()
+
+
+def _mount_pointing(alpaca) -> tuple[Optional[float], Optional[float]]:
+    """Current telescope RA (hours) and Dec (degrees), if the mount reports them."""
+    if alpaca is None:
+        return None, None
+    try:
+        status = alpaca.get_telescope_status()
+    except Exception as exc:
+        logger.debug("Mount pointing read failed: %s", exc)
+        return None, None
+    return status.get("ra"), status.get("dec")
+
+
+def list_solvable_files(limit: int = 40) -> list[str]:
+    """FITS/images the backend can actually read from its data volume."""
+    roots = [Path("/app/data/processed"), Path("/app/data/gallery"), Path("/app/captures")]
+    found: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for ext in ("*.fits", "*.fit", "*.png", "*.jpg", "*.jpeg"):
+            for f in sorted(root.rglob(ext), key=lambda x: x.stat().st_mtime, reverse=True):
+                found.append(str(f))
+                if len(found) >= limit:
+                    return found
+    return found
 
 
 def check_backend_health() -> bool:
@@ -49,7 +81,7 @@ def check_backend_health() -> bool:
         return False
 
 
-def render_solve_controls():
+def render_solve_controls(alpaca=None):
     """Render plate solving configuration and execution controls."""
     st.markdown("### 🔍 Solve Configuration")
 
@@ -77,11 +109,21 @@ def render_solve_controls():
     uploaded_file = None
 
     if image_source == "file_path":
-        image_path = st.text_input(
-            "Image Path",
-            placeholder="/data/seestar/images/m31_001.fits",
-            help="Path to FITS or image file on server",
-        )
+        # The placeholder used to be /data/seestar/images/m31_001.fits, a path
+        # that exists in no container in this stack. The backend reads files
+        # from its own data volume, which the UI now also sees read-only.
+        candidates = list_solvable_files()
+        if candidates:
+            image_path = st.selectbox(
+                "Image on the backend volume",
+                [""] + candidates,
+                help="Captured and processed frames visible to the backend.",
+            ) or None
+        else:
+            image_path = st.text_input(
+                "Image Path (backend filesystem)",
+                help="Absolute path as seen by the backend container.",
+            ) or None
     else:
         uploaded_file = st.file_uploader(
             "Upload Image",
@@ -95,6 +137,16 @@ def render_solve_controls():
     if mode == "hint":
         st.markdown("**Position Hint**")
 
+        # Hint mode exists to narrow the search around where the mount thinks
+        # it is. The fields defaulted to 0h/+0\u00b0 — a point in Pisces — so a
+        # solve of the actual sky always searched the wrong neighbourhood and
+        # was slow at best. Default to the telescope's own reported position.
+        mount_ra, mount_dec = _mount_pointing(alpaca)
+        if mount_ra is not None:
+            st.caption(
+                f"Prefilled from the telescope: RA {mount_ra:.4f}h, Dec {mount_dec:+.4f}\u00b0"
+            )
+
         col_ra, col_dec = st.columns(2)
 
         with col_ra:
@@ -102,7 +154,7 @@ def render_solve_controls():
                 "Expected RA (hours)",
                 min_value=0.0,
                 max_value=24.0,
-                value=0.0,
+                value=float(mount_ra) if mount_ra is not None else 0.0,
                 step=0.1,
                 format="%.4f",
                 help="Right Ascension in decimal hours (0-24)",
@@ -113,7 +165,7 @@ def render_solve_controls():
                 "Expected Dec (degrees)",
                 min_value=-90.0,
                 max_value=90.0,
-                value=0.0,
+                value=float(mount_dec) if mount_dec is not None else 0.0,
                 step=1.0,
                 format="%.4f",
                 help="Declination in decimal degrees (-90 to +90)",

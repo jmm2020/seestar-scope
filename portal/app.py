@@ -188,7 +188,7 @@ elif page == "Autofocus":
 elif page == "Plate Solve":
     from views.platesolve import render_platesolve
 
-    render_platesolve()
+    render_platesolve(alpaca)
 
 elif page == "Sequence":
     from views.sequence import render_sequence
