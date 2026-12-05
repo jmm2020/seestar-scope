@@ -16,6 +16,7 @@ stub_missing_modules(HEAVY_STUBS)
 import pytest  # noqa: E402
 
 from views.dashboard import (  # noqa: E402
+    _refresh_interval,
     _render_device_health,
     _render_event_stream,
     _render_view_state,
@@ -132,3 +133,37 @@ def test_render_view_state_string_shows_info(mock_st):
 
     mock_st.info.assert_called_once()
     mock_st.metric.assert_not_called()
+
+
+# --- Settings -> Dashboard refresh wiring ---
+
+
+def test_refresh_interval_reads_config():
+    cfg = MagicMock()
+    cfg.refresh_interval = 7
+    assert _refresh_interval(cfg) == 7
+
+
+def test_refresh_interval_defaults_without_config():
+    assert _refresh_interval(None) == 2
+
+
+def test_refresh_interval_rejects_a_storm():
+    """0 or 1 second would poll ~10 ALPACA requests per second indefinitely."""
+    cfg = MagicMock()
+    cfg.refresh_interval = 0
+    assert _refresh_interval(cfg) == 2
+    cfg.refresh_interval = 1
+    assert _refresh_interval(cfg) == 2
+
+
+def test_refresh_interval_clamps_absurd_values():
+    cfg = MagicMock()
+    cfg.refresh_interval = 99999
+    assert _refresh_interval(cfg) == 60
+
+
+def test_refresh_interval_survives_garbage():
+    cfg = MagicMock()
+    cfg.refresh_interval = "two"
+    assert _refresh_interval(cfg) == 2

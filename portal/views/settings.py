@@ -222,13 +222,15 @@ def render_settings(config, alpaca=None, stellarium=None):
 
         st.subheader("UI")
         refresh = st.slider(
-            "Refresh Interval (s)",
-            1,
-            10,
+            "Dashboard Refresh Interval (s)",
+            2,
+            60,
             _get("ui", "refresh_interval_seconds", 2),
-            help="How often the Dashboard page auto-refreshes to show "
-            "live telescope data. Lower = more responsive but uses "
-            "more bandwidth. 2s is recommended.",
+            help="How often the Dashboard's auto-refresh re-reads telescope, "
+            "camera and event data when you tick 'Auto-refresh'. Lower is more "
+            "responsive; each tick is ~10 ALPACA round trips. Other pages set "
+            "their own cadence (Conditions 60s, Live Status 2s) because they "
+            "poll different things.",
         )
 
         if st.form_submit_button("Save Settings", type="primary"):

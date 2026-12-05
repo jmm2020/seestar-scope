@@ -203,7 +203,7 @@ if page != "Account":
 if page == "Dashboard":
     from views.dashboard import render_dashboard
 
-    render_dashboard(alpaca, stellarium)
+    render_dashboard(alpaca, stellarium, config)
 
 elif page == "Conditions":
     from views.conditions import render_conditions
