@@ -15,11 +15,13 @@ ErrorNumber > 0 indicates failure. Common errors:
 """
 
 import json
+import logging
+import socket
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
 
 import requests
-from dataclasses import dataclass
-from typing import Any, Optional, Dict, List
-import logging
 
 from .seestar_observer import SeestarObserverClient, SeestarObserverError
 
@@ -55,7 +57,11 @@ class AlpacaClient:
         alp_port: int = 5555,
         img_port: int = 7556,
         observer_port: int = 4701,
+        probe_timeout: float = 1.5,
+        circuit_cooldown: float = 20.0,
     ):
+        self.host = host
+        self.port = port
         self.base_url = f"http://{host}:{port}/api/v1"
         # seestar_alp bridge — hosts extended actions (method_sync, method_async)
         self._alp_host = alp_host or host
@@ -63,6 +69,12 @@ class AlpacaClient:
         self.alp_base_url = f"http://{self._alp_host}:{alp_port}/api/v1"
         self.client_id = client_id
         self.timeout = timeout
+        self._probe_timeout = probe_timeout
+        self._circuit_cooldown = circuit_cooldown
+        # Epoch seconds until which the scope is assumed unreachable. Without
+        # this, every ALPACA call blocks for the full `timeout` while the scope
+        # is powered off, and a page load stalls for minutes.
+        self._circuit_open_until = 0.0
         self._transaction_id = 0
         self.session = requests.Session()
         self.connected_devices: Dict[str, bool] = {}
@@ -72,6 +84,48 @@ class AlpacaClient:
         self._observer_host = host
         self._observer_port = observer_port
         self._observer: Optional[SeestarObserverClient] = None
+
+    # --- Reachability / circuit breaker ---
+
+    def _probe(self) -> bool:
+        """TCP-connect to the scope's ALPACA port and record the result."""
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=self._probe_timeout)
+        except OSError as e:
+            self._open_circuit()
+            logger.warning("Scope probe failed (%s:%s): %s", self.host, self.port, e)
+            return False
+        sock.close()
+        self._circuit_open_until = 0.0
+        return True
+
+    def is_scope_reachable(self) -> bool:
+        """Cached reachability. Re-probes only once the cooldown has expired."""
+        if time.monotonic() < self._circuit_open_until:
+            return False
+        return self._probe()
+
+    def reset_circuit(self) -> None:
+        """Forget a previous failure so the next attempt really retries."""
+        self._circuit_open_until = 0.0
+
+    def _circuit_is_open(self) -> bool:
+        return time.monotonic() < self._circuit_open_until
+
+    def _open_circuit(self) -> None:
+        self._circuit_open_until = time.monotonic() + self._circuit_cooldown
+        logger.warning(
+            "Scope %s:%s unreachable — ALPACA calls will fast-fail for %.0fs",
+            self.host,
+            self.port,
+            self._circuit_cooldown,
+        )
+
+    def _unreachable(self, device: str = "") -> AlpacaResponse:
+        return AlpacaResponse(
+            error_number=-1,
+            error_message=f"Scope {self.host}:{self.port} is offline (device: {device or 'any'})",
+        )
 
     @property
     def observer(self) -> SeestarObserverClient:
@@ -87,6 +141,8 @@ class AlpacaClient:
 
     def _get(self, device: str, number: int, prop: str, **params) -> AlpacaResponse:
         """GET a device property."""
+        if self._circuit_is_open():
+            return self._unreachable(device)
         url = f"{self.base_url}/{device}/{number}/{prop}"
         try:
             resp = self.session.get(url, params=params or None, timeout=self.timeout)
@@ -97,12 +153,18 @@ class AlpacaClient:
                 error_message=data.get("ErrorMessage", ""),
                 server_transaction_id=data.get("ServerTransactionID", 0),
             )
+        except requests.exceptions.ConnectionError as e:
+            self._open_circuit()
+            logger.warning(f"ALPACA GET {url} connection failed: {e}")
+            return AlpacaResponse(error_number=-1, error_message=str(e))
         except requests.exceptions.RequestException as e:
             logger.error(f"ALPACA GET {url} failed: {e}")
             return AlpacaResponse(error_number=-1, error_message=str(e))
 
     def _put(self, device: str, number: int, action: str, **params) -> AlpacaResponse:
         """PUT a device action with parameters."""
+        if self._circuit_is_open():
+            return self._unreachable(device)
         url = f"{self.base_url}/{device}/{number}/{action}"
         form_data = {
             "ClientID": self.client_id,
@@ -117,6 +179,10 @@ class AlpacaClient:
                 error_message=data.get("ErrorMessage", ""),
                 server_transaction_id=data.get("ServerTransactionID", 0),
             )
+        except requests.exceptions.ConnectionError as e:
+            self._open_circuit()
+            logger.warning(f"ALPACA PUT {url} connection failed: {e}")
+            return AlpacaResponse(error_number=-1, error_message=str(e))
         except requests.exceptions.RequestException as e:
             logger.error(f"ALPACA PUT {url} failed: {e}")
             return AlpacaResponse(error_number=-1, error_message=str(e))
@@ -124,7 +190,17 @@ class AlpacaClient:
     # --- Connection Management ---
 
     def connect_all(self) -> Dict[str, bool]:
-        """Connect to all 5 ALPACA devices."""
+        """Connect to all 5 ALPACA devices.
+
+        Probes the scope once first: when it is powered off this returns in
+        ~1.5s instead of blocking on five sequential 30s HTTP timeouts.
+        """
+        self.reset_circuit()
+        if not self._probe():
+            results = dict.fromkeys(self.DEVICES, False)
+            self.connected_devices.update(results)
+            return results
+
         results = {}
         for device in self.DEVICES:
             resp = self._put(device, 0, "connected", Connected="true")

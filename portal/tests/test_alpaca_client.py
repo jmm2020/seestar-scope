@@ -110,7 +110,10 @@ def test_put_slew():
 
 def test_connect_all_success():
     client = AlpacaClient()
-    with patch.object(client.session, "put") as mock_put:
+    with (
+        patch("clients.alpaca_client.socket.create_connection"),
+        patch.object(client.session, "put") as mock_put,
+    ):
         mock_put.return_value = _mock_put_response()
         results = client.connect_all()
         assert all(results.values())
@@ -129,13 +132,68 @@ def test_connect_all_partial_failure():
             return _mock_put_response(error_number=1024, error_message="Not connected")
         return _mock_put_response()
 
-    with patch.object(client.session, "put", side_effect=side_effect):
+    with (
+        patch("clients.alpaca_client.socket.create_connection"),
+        patch.object(client.session, "put", side_effect=side_effect),
+    ):
         results = client.connect_all()
         assert results["telescope"] is True
         assert results["camera"] is True
         assert results["focuser"] is False
         assert results["filterwheel"] is True
         assert results["switch"] is True
+
+
+def test_connect_all_offline_scope_skips_http():
+    """An unpowered scope must fail fast: probe only, no 5x HTTP timeouts."""
+    client = AlpacaClient()
+    with (
+        patch(
+            "clients.alpaca_client.socket.create_connection",
+            side_effect=OSError("[Errno 113] No route to host"),
+        ),
+        patch.object(client.session, "put") as mock_put,
+    ):
+        results = client.connect_all()
+        assert results == dict.fromkeys(AlpacaClient.DEVICES, False)
+        mock_put.assert_not_called()
+
+
+def test_open_circuit_short_circuits_get():
+    """While the circuit is open, reads return instantly without touching the network."""
+    client = AlpacaClient()
+    with patch(
+        "clients.alpaca_client.socket.create_connection",
+        side_effect=OSError("unreachable"),
+    ):
+        assert client._probe() is False
+
+    with patch.object(client.session, "get") as mock_get:
+        result = client._get("telescope", 0, "rightascension")
+        assert result.success is False
+        assert "offline" in result.error_message
+        mock_get.assert_not_called()
+        assert client.get_telescope_status() == {
+            k: None for k in
+            ("ra", "dec", "tracking", "slewing", "at_home", "at_park",
+             "site_lat", "site_long")
+        }
+
+
+def test_reconnect_resets_circuit():
+    """A successful probe closes the circuit again."""
+    client = AlpacaClient()
+    with patch(
+        "clients.alpaca_client.socket.create_connection",
+        side_effect=OSError("unreachable"),
+    ):
+        client._probe()
+    assert client._circuit_is_open() is True
+
+    with patch("clients.alpaca_client.socket.create_connection"):
+        client.reset_circuit()
+        assert client._circuit_is_open() is False
+        assert client._probe() is True
 
 
 def test_get_network_error():

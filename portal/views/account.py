@@ -1,9 +1,10 @@
 """Account page — login / signup / account info / logout.
 
-Renders one of three states:
+Renders one of four states:
   1. OAuth callback (URL has ?code=) — exchange code for session.
   2. Authenticated — show account info + logout.
-  3. Unauthenticated — show login/signup form + OAuth buttons.
+  3. Auth bypassed (AUTH_DISABLED) — explain the bypass, offer billing.
+  4. Unauthenticated — show login/signup form + OAuth buttons.
 """
 
 import logging
@@ -13,6 +14,7 @@ from typing import Optional
 import streamlit as st
 
 from auth import session as auth_session
+from auth.bypass import is_auth_disabled
 from auth.provider import AuthProvider
 from auth.providers_config import get_oauth_providers
 
@@ -44,8 +46,30 @@ def render_account() -> None:
         _render_account_panel()
         return
 
-    # 3. Unauthenticated
+    # 3. Local dev: the gate is bypassed, so there is no account to sign into.
+    if is_auth_disabled():
+        _render_bypass_panel()
+        return
+
+    # 4. Unauthenticated
     _render_auth_forms()
+
+
+def _render_bypass_panel() -> None:
+    """Explain the AUTH_DISABLED state instead of showing dead login forms."""
+    st.warning(
+        "**Authentication is bypassed** (`AUTH_DISABLED=true`). "
+        "Every visitor reaches the portal as a local developer account."
+    )
+    st.caption(
+        "Sign-in, sign-up and OAuth are disabled while the bypass is active. "
+        "Unset `AUTH_DISABLED` in `.env` and recreate the `seestar-portal-ui` "
+        "container to restore the account gate."
+    )
+    st.divider()
+    if st.button("Manage Billing", type="primary"):
+        st.session_state["show_billing"] = True
+        st.rerun()
 
 
 def _build_oauth_url(provider_name: str) -> Optional[str]:
@@ -161,4 +185,5 @@ def _render_account_panel() -> None:
             st.rerun()
     with col_b:
         if st.button("Manage Billing"):
-            st.switch_page("pages/checkout.py")
+            st.session_state["show_billing"] = True
+            st.rerun()
