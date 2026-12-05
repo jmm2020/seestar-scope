@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 
 import streamlit as st
-import toml
+
+from config_loader import write_config_values
 
 
 def render_settings(config, alpaca=None, stellarium=None):
@@ -252,14 +253,47 @@ def render_settings(config, alpaca=None, stellarium=None):
             _set("site", "longitude", float(site_lon))
             _set("site", "elevation_m", float(site_elev))
 
-            # Write to config.toml
-            config_data = config._data if hasattr(config, "_data") else config
-            # /app/config.toml is mounted from the repo, so this write now
-            # survives a container recreate and shows up as a git diff.
+            # Write to config.toml. /app/config.toml is bind-mounted from the
+            # repo, so it survives a container recreate — which also means a bad
+            # write lands in the working tree instead of evaporating with the
+            # container.
+            #
+            # This used to be toml.dump(config._data). That re-serialises the
+            # whole document and discards every comment: config.toml is 57 lines,
+            # 30 of them "#", holding the notes that explain why autodiscover
+            # exists, that the site must match .env, and what each port does. One
+            # click of Save Settings deleted all 30 and 22 lines of structure.
+            # Now only the keys edited here are rewritten; comments, inline
+            # comments, blank lines and section order are preserved.
             config_path = Path(__file__).parent.parent / "config.toml"
             try:
-                with open(config_path, "w") as f:
-                    toml.dump(config_data, f)
+                write_config_values(
+                    config_path,
+                    {
+                        "seestar": {
+                            "ip_address": ip,
+                            "alpaca_port": int(port),
+                            "auto_connect": auto_connect,
+                            "autodiscover": discover,
+                            "alp_host": alp_host,
+                            "alp_port": int(alp_port),
+                            "img_port": int(img_port),
+                        },
+                        "stellarium": {"host": st_host, "port": int(st_port)},
+                        "imaging": {
+                            "default_gain": int(default_gain),
+                            "default_exposure_seconds": float(default_exp),
+                            "save_directory": save_dir,
+                        },
+                        "ui": {"refresh_interval_seconds": refresh},
+                        "site": {
+                            "name": site_name,
+                            "latitude": float(site_lat),
+                            "longitude": float(site_lon),
+                            "elevation_m": float(site_elev),
+                        },
+                    },
+                )
                 # Drop cached Stellarium client so it picks up the new host/port
                 # on next rerun (app.py recreates it from config when missing).
                 st.session_state.pop("stellarium", None)
