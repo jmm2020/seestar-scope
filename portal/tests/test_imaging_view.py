@@ -25,7 +25,8 @@ def test_is_alp_available_called_in_render(monkeypatch):
     monkeypatch.setattr(client, "is_alp_available", MagicMock(return_value=True))
 
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "error"),
         patch.object(st, "divider"),
         patch("views.imaging._render_live_view"),
@@ -55,7 +56,8 @@ def test_banner_shown_when_alp_down(monkeypatch):
 
     warning_calls = []
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "warning", side_effect=lambda msg: warning_calls.append(msg)),
         patch.object(st, "error"),
         patch.object(st, "divider"),
@@ -88,7 +90,8 @@ def test_no_banner_when_alp_up(monkeypatch):
 
     error_calls = []
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "error", side_effect=lambda msg: error_calls.append(msg)),
         patch.object(st, "divider"),
         patch("views.imaging._render_live_view"),
@@ -123,7 +126,8 @@ def test_stacking_controls_called_with_three_args(monkeypatch):
         captured_args["kwargs"] = kwargs
 
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "warning"),
         patch.object(st, "error"),
         patch.object(st, "divider"),
@@ -155,7 +159,8 @@ def test_live_stack_panel_shown_when_stacking(monkeypatch):
     panel_calls = []
 
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "divider"),
         patch.object(st, "error"),
         patch("views.imaging._render_live_view"),
@@ -187,7 +192,8 @@ def test_live_stack_panel_hidden_when_not_stacking(monkeypatch):
     panel_calls = []
 
     with (
-        patch.object(st, "header"),
+        patch.object(st, "title"),
+        patch.object(st, "caption"),
         patch.object(st, "divider"),
         patch.object(st, "error"),
         patch("views.imaging._render_live_view"),
