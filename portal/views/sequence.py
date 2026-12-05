@@ -15,6 +15,13 @@ logger = logging.getLogger(__name__)
 
 FILTER_OPTIONS = ["Dark", "IR", "LP"]
 
+# A wait step polls with time.sleep() + st.rerun(). Without a budget these
+# loops ran forever: if the scope never reported the image ready, or never
+# cleared slewing, the sequence sat looping and the only escape was the user
+# noticing and pressing Stop.
+SLEW_BUDGET_S = 180
+READOUT_MARGIN_S = 60
+
 
 def _init_sequence_state():
     """Initialize session state for sequence builder."""
@@ -28,6 +35,29 @@ def _init_sequence_state():
         st.session_state.sequence_current_frame = 0
     if "seq_session_id" not in st.session_state:
         st.session_state.seq_session_id = None
+
+
+def _step_clock(reset: bool = False) -> float:
+    """Seconds since the current step started; resets the clock when asked."""
+    if reset or "seq_step_started" not in st.session_state:
+        st.session_state["seq_step_started"] = time.time()
+    return time.time() - st.session_state["seq_step_started"]
+
+
+def _abort_sequence(alpaca, reason: str) -> None:
+    """Halt the run, stop any exposure, and close the session record."""
+    st.session_state.sequence_running = False
+    st.session_state["seq_step"] = "slew"
+    try:
+        alpaca.abort_exposure()
+    except Exception as exc:
+        logger.debug("abort_exposure during sequence abort failed: %s", exc)
+    sid = st.session_state.get("seq_session_id")
+    if sid is not None:
+        if SessionsClient().end_session(sid) is None:
+            logger.warning("Session %s could not be closed; may appear open in history", sid)
+        st.session_state["seq_session_id"] = None
+    st.error(f"\u26d4 Sequence stopped: {reason}")
 
 
 def _render_add_target(stellarium):
@@ -261,7 +291,11 @@ def _render_run_controls(alpaca):
             type="primary",
             use_container_width=True,
             key="seq_run",
-            disabled=st.session_state.sequence_running or not targets,
+            disabled=(
+                st.session_state.sequence_running
+                or not targets
+                or not alpaca.connected_devices.get("telescope")
+            ),
             help="Start executing all targets in order: slew, configure, "
             "capture frames, then advance to the next target.",
         ):
@@ -376,6 +410,7 @@ def _execute_sequence_step(alpaca):
                         f"Could not start session for {target['name']}: backend unreachable"
                     )
             st.session_state["seq_step"] = "wait_slew"
+            _step_clock(reset=True)
             time.sleep(1)
             st.rerun()
         else:
@@ -385,11 +420,16 @@ def _execute_sequence_step(alpaca):
     elif step == "wait_slew":
         status = alpaca.get_telescope_status()
         if status.get("slewing"):
-            st.info(f"Slewing to {target['name']}...")
+            elapsed = _step_clock()
+            if elapsed > SLEW_BUDGET_S:
+                _abort_sequence(alpaca, f"slew to {target['name']} exceeded {SLEW_BUDGET_S}s")
+                return
+            st.info(f"Slewing to {target['name']}... {elapsed:.0f}s elapsed")
             time.sleep(2)
             st.rerun()
         else:
             st.session_state["seq_step"] = "configure"
+            _step_clock(reset=True)
             st.rerun()
 
     elif step == "configure":
@@ -405,6 +445,7 @@ def _execute_sequence_step(alpaca):
         resp = alpaca.start_exposure(target["exposure"], light=True)
         if resp.success:
             st.session_state["seq_step"] = "wait_expose"
+            _step_clock(reset=True)
             time.sleep(1)
             st.rerun()
         else:
@@ -433,10 +474,24 @@ def _execute_sequence_step(alpaca):
                 st.session_state["seq_step"] = "slew"
             else:
                 st.session_state["seq_step"] = "expose"
+            _step_clock(reset=True)
             st.rerun()
         else:
+            budget = float(target["exposure"]) + READOUT_MARGIN_S
+            elapsed = _step_clock()
+            if elapsed > budget:
+                _abort_sequence(
+                    alpaca,
+                    f"frame {frame + 1} of {target['name']} never reported ready "
+                    f"after {elapsed:.0f}s (exposure {target['exposure']}s + "
+                    f"{READOUT_MARGIN_S}s readout)",
+                )
+                return
             cam = alpaca.get_camera_status()
-            st.info(f"Camera: {cam.get('state', 'working')} - frame {frame + 1}/{target['frames']}")
+            st.info(
+                f"Camera: {cam.get('state', 'working')} - frame "
+                f"{frame + 1}/{target['frames']} ({elapsed:.0f}s / {budget:.0f}s)"
+            )
             time.sleep(2)
             st.rerun()
 
