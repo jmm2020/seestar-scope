@@ -4,8 +4,6 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import requests
-
 # Stub heavy/unavailable packages before project imports.
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -14,16 +12,19 @@ from tests.stub_support import HEAVY_STUBS, stub_missing_modules
 
 stub_missing_modules(HEAVY_STUBS)
 
+from views.backend_api import BACKEND_URL  # noqa: E402
 from views.gallery import fetch_onboard_items, render_onboard_card  # noqa: E402
 
 
-def test_render_onboard_card_encodes_spaces_in_thumb_url(monkeypatch):
-    """requests.get must be called with a percent-encoded proxy URL; st.image receives bytes."""
+def test_render_onboard_card_hands_the_browser_an_encoded_proxy_url(monkeypatch):
+    """The card must give st.image a URL, not fetch thumbnails on the server.
+
+    It used to requests.get() every thumbnail with a 10s timeout during render,
+    so a gallery of N onboard frames serialised N blocking fetches before the
+    page appeared.
+    """
     st_mock = MagicMock()
     monkeypatch.setattr("views.gallery.st", st_mock)
-
-    fake_resp = MagicMock()
-    fake_resp.content = b"fake-jpeg-bytes"
 
     item = {
         "name": "M 13",
@@ -31,59 +32,46 @@ def test_render_onboard_card_encodes_spaces_in_thumb_url(monkeypatch):
         "thumb_url": "http://10.0.0.1/MyWorks/M 13/img_thn.jpg",
         "full_url": "http://10.0.0.1/MyWorks/M 13/img.jpg",
     }
-    with patch("views.gallery.requests.get", return_value=fake_resp) as mock_get:
+    with patch("views.gallery.requests.get") as mock_get:
         render_onboard_card(item)
 
-    called_url = mock_get.call_args[0][0]
-    assert " " not in called_url, "Spaces must be percent-encoded in the proxy URL"
-    assert "%20" in called_url, "Space must be encoded as %20"
-    assert "path=" in called_url, "Proxy URL must use path= param, not url="
-    assert mock_get.call_args[1].get("timeout") == 10, (
-        "requests.get must use timeout=10 to prevent UI hangs"
-    )
-
-    assert st_mock.image.called, "st.image must be called for a non-video item"
-    image_arg = st_mock.image.call_args[0][0]
-    assert image_arg == b"fake-jpeg-bytes", "st.image must receive bytes, not a URL string"
+    mock_get.assert_not_called()
+    st_mock.image.assert_called_once()
+    src = st_mock.image.call_args[0][0]
+    assert isinstance(src, str), "st.image must receive a URL so the browser fetches it"
+    assert " " not in src, "Spaces must be percent-encoded in the proxy URL"
+    assert "%20" in src, "Space must be encoded as %20"
+    assert "path=" in src, "Proxy URL must use path= param, not url="
 
 
-def test_render_onboard_card_thumbnail_http_error(monkeypatch):
-    """HTTP 4xx/5xx from backend (raise_for_status) triggers st.error, not an unhandled exception."""
+def test_render_onboard_card_url_points_at_backend_proxy(monkeypatch):
     st_mock = MagicMock()
     monkeypatch.setattr("views.gallery.st", st_mock)
-
-    fake_resp = MagicMock()
-    fake_resp.raise_for_status.side_effect = requests.exceptions.HTTPError("404 Not Found")
-
     item = {
-        "name": "M 82",
+        "name": "M42",
         "is_video": False,
-        "thumb_url": "http://10.0.0.1/MyWorks/M 82/img_thn.jpg",
-        "full_url": "http://10.0.0.1/MyWorks/M 82/img.jpg",
+        "thumb_url": "http://10.0.0.1/MyWorks/M42/img_thn.jpg",
+        "full_url": "http://10.0.0.1/MyWorks/M42/img.jpg",
     }
-    with patch("views.gallery.requests.get", return_value=fake_resp):
-        render_onboard_card(item)
+    render_onboard_card(item)
+    src = st_mock.image.call_args[0][0]
+    assert src.startswith(f"{BACKEND_URL}/api/gallery/onboard/thumbnail?path=")
+    assert src.endswith("MyWorks/M42/img_thn.jpg")
 
-    assert st_mock.error.called, "st.error must be called when raise_for_status raises HTTPError"
-    assert not st_mock.image.called, "st.image must not be called on fetch failure"
 
-
-def test_render_onboard_card_thumbnail_network_error(monkeypatch):
-    """Network failure during thumbnail fetch triggers st.error, not an unhandled exception."""
+def test_render_onboard_card_video_plays_from_scope_directly(monkeypatch):
+    """Videos are too large to proxy; the browser pulls them straight from the scope."""
     st_mock = MagicMock()
     monkeypatch.setattr("views.gallery.st", st_mock)
-
     item = {
-        "name": "M 82",
-        "is_video": False,
-        "thumb_url": "http://10.0.0.1/MyWorks/M 82/img_thn.jpg",
-        "full_url": "http://10.0.0.1/MyWorks/M 82/img.jpg",
+        "name": "M42_video",
+        "is_video": True,
+        "thumb_url": "http://10.0.0.1/MyWorks/M42_video/img_thn.jpg",
+        "full_url": "http://10.0.0.1/MyWorks/M42_video/img.mp4",
     }
-    with patch("views.gallery.requests.get", side_effect=Exception("connection refused")):
-        render_onboard_card(item)
-
-    assert st_mock.error.called, "st.error must be called when thumbnail fetch fails"
-    assert not st_mock.image.called, "st.image must not be called on fetch failure"
+    render_onboard_card(item)
+    st_mock.video.assert_called_once_with(item["full_url"])
+    st_mock.image.assert_not_called()
 
 
 def test_render_onboard_card_video_no_try_except(monkeypatch):

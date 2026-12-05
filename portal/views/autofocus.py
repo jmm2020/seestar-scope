@@ -5,7 +5,6 @@ Calls FastAPI backend at BACKEND_URL/api/autofocus/*.
 """
 
 import logging
-import os
 from typing import Any, Dict, Optional
 
 import pandas as pd
@@ -13,10 +12,10 @@ import plotly.graph_objects as go
 import requests
 import streamlit as st
 
+from views.backend_api import BACKEND_URL, backend_down_message, backend_health
+
 logger = logging.getLogger(__name__)
 
-# Backend API base URL
-BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
 
 
 def render_autofocus(alpaca):
@@ -42,11 +41,8 @@ def render_autofocus(alpaca):
         )
 
     # Check backend connectivity
-    if not check_backend_health():
-        st.error(
-            f"\u26a0\ufe0f Backend API is not reachable at {BACKEND_URL}. "
-            "Start it with `docker compose up -d seestar-portal-backend`."
-        )
+    if not backend_health():
+        st.error(backend_down_message())
         return
 
     # Get current autofocus status
@@ -94,15 +90,6 @@ def render_autofocus(alpaca):
         render_results(latest_result)
     else:
         st.info("No autofocus results yet. Configure and start a routine above.")
-
-
-def check_backend_health() -> bool:
-    """Check if FastAPI backend is reachable."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/health", timeout=2)
-        return response.status_code == 200
-    except Exception:
-        return False
 
 
 def get_autofocus_status() -> Optional[Dict[str, Any]]:

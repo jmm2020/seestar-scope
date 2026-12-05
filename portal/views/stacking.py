@@ -14,10 +14,10 @@ from typing import Any, Dict, Optional
 import requests
 import streamlit as st
 
+from views.backend_api import BACKEND_URL, backend_down_message, backend_health
+
 logger = logging.getLogger(__name__)
 
-# Backend API base URL (matches autofocus / platesolve views)
-BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
 
 
 def render_stacking(alpaca, config):
@@ -33,14 +33,8 @@ def render_stacking(alpaca, config):
         "stacked output saved to gallery."
     )
 
-    if not check_backend_health():
-        st.error(
-            f"⚠️ Backend API is not reachable at {BACKEND_URL}. Start the FastAPI backend first."
-        )
-        st.code(
-            "cd backend && uvicorn main:app --host 0.0.0.0 --port 8503",
-            language="bash",
-        )
+    if not backend_health():
+        st.error(backend_down_message())
         return
 
     status = get_stacking_status()
@@ -96,16 +90,6 @@ def render_stacking(alpaca, config):
 # ---------------------------------------------------------------------------
 # Backend client helpers
 # ---------------------------------------------------------------------------
-
-
-def check_backend_health() -> bool:
-    """Check if FastAPI backend is reachable."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/health", timeout=2)
-        return response.status_code == 200
-    except Exception as exc:
-        logger.debug("Backend health check failed: %s", exc)
-        return False
 
 
 def get_stacking_status() -> Optional[Dict[str, Any]]:
