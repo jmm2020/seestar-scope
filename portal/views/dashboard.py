@@ -1,7 +1,6 @@
 """Main dashboard page - live telescope status + native device telemetry."""
 
 import logging
-import time
 
 import streamlit as st
 
@@ -12,7 +11,22 @@ from views.session_status import elapsed_label, mode_label, stage_label, state_l
 logger = logging.getLogger(__name__)
 
 
-def render_dashboard(alpaca, stellarium):
+
+def _refresh_interval(config) -> int:
+    """Dashboard auto-refresh cadence, in seconds, clamped to something sane.
+
+    Reads [ui] refresh_interval_seconds via config.refresh_interval. A bare
+    0 or 1 would poll the scope continuously, so the floor is 2s; the ceiling
+    keeps a typo out of "looks frozen" territory.
+    """
+    raw = getattr(config, "refresh_interval", 2) if config is not None else 2
+    try:
+        return max(2, min(60, int(raw)))
+    except (TypeError, ValueError):
+        return 2
+
+
+def render_dashboard(alpaca, stellarium, config=None):
     """Render the main status dashboard."""
     from views.theme import render_page_header
 
@@ -57,7 +71,12 @@ def render_dashboard(alpaca, stellarium):
 
     _render_stellarium_panel(alpaca, stellarium)
 
-    # Auto-refresh controls
+    # Auto-refresh controls. The cadence comes from Settings -> UI ->
+    # [ui] refresh_interval_seconds. That config key has existed since the
+    # start, was writable from the Settings page, and was read by nothing —
+    # the label said "5s" while config.toml said 2, so moving the slider
+    # changed the number on screen and nothing else.
+    interval = _refresh_interval(config)
     st.divider()
     col_refresh, col_auto = st.columns([1, 3])
     with col_refresh:
@@ -65,14 +84,23 @@ def render_dashboard(alpaca, stellarium):
             st.rerun()
     with col_auto:
         auto_refresh = st.checkbox(
-            "Auto-refresh (5s)",
+            f"Auto-refresh ({interval}s)",
             value=False,
-            help="Enable automatic refresh every 5 seconds. "
+            help=f"Refresh the telemetry panels every {interval} seconds. "
+            "Set the interval under Settings \u2192 UI. "
             "Disabled by default to prevent flickering.",
         )
+
     if auto_refresh:
-        time.sleep(5)
-        st.rerun()
+        # A fragment re-runs just the telemetry panels. The old time.sleep() +
+        # st.rerun() blocked the whole script run, so nothing else on the page —
+        # sidebar, nav, buttons — responded until the interval elapsed.
+        @st.fragment(run_every=interval)
+        def _auto():
+            if scope_online:
+                _render_scope_panels(alpaca)
+
+        _auto()
 
 
 
