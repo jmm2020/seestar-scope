@@ -158,7 +158,7 @@ elif page == "Live Status":
 elif page == "Sky Map":
     from views.skymap import render_skymap
 
-    render_skymap()
+    render_skymap(config)
 
 elif page == "GoTo":
     from views.goto import render_goto
