@@ -105,7 +105,21 @@ def _render_device_health(alpaca):
         state = alpaca.get_device_state()
         # isinstance guard: truthy error string would crash on .get()
         if not isinstance(state, dict):
-            st.warning("Could not fetch device state (seestar_alp may not support method_sync)")
+            # The old text blamed seestar_alp ("may not support method_sync").
+            # That is wrong, and it sent people debugging the bridge. Verified
+            # live: the bridge DOES answer method_sync — with ErrorNumber 0 and
+            # the failure nested inside Value.result as
+            # "Error: Exceeded allotted wait time for result", because the scope
+            # accepts :4700 but never replies to a request. Its one-way event
+            # stream still works, so the panel below reads that instead.
+            st.warning(
+                "\U0001f50c **`get_device_state` timed out** — the scope answers "
+                "standard ALPACA but not native JSON-RPC requests on `:4700` "
+                "(the PEM/signed-verify gate). Battery, WiFi, storage and sensor "
+                "fields are unavailable. The **Scope Event Stream** panel below "
+                "shows what the scope does report."
+            )
+            _render_pi_status_fallback(alpaca)
             return
 
         # --- Row 1: Power & Connectivity ---
@@ -263,6 +277,112 @@ def _render_device_health(alpaca):
     except Exception as e:
         logger.error(f"Device health error: {e}")
         st.warning(f"Could not load device telemetry: {e}")
+
+
+
+
+def _render_pi_status_fallback(alpaca) -> None:
+    """Show what the event stream can still give when get_device_state fails."""
+    events = alpaca.get_event_state()
+    if not events:
+        return
+    pi = events.get("PiStatus") or {}
+    if pi.get("temp") is None:
+        return
+    st.metric(
+        "Pi Temperature (from event stream)",
+        f"{pi['temp']:.1f}\u00b0C",
+        help="Reported by the scope's unsolicited PiStatus event — the only "
+        "device-health field reachable without the native request channel.",
+    )
+
+
+def _render_event_stream(alpaca) -> None:
+    """The scope's own reported event history, via seestar_alp's event buffer.
+
+    This panel exists because get_device_state()/get_view_state() never answer —
+    the native :4700 request channel is gated — while the scope's one-way event
+    stream *does* arrive and the bridge keeps it. Nobody was reading it. It is
+    the only scope-side operational history available without the PEM.
+    """
+    st.subheader("Scope Event Stream")
+    events = alpaca.get_event_state()
+    if not events:
+        st.info(
+            "No events buffered yet. Events arrive from the scope's one-way "
+            "status stream, so they appear after a few seconds of connection."
+        )
+        return
+
+    uptime = None
+    pi = events.get("PiStatus") or {}
+    if pi.get("Timestamp"):
+        try:
+            uptime = float(pi["Timestamp"]) / 60.0
+        except (TypeError, ValueError):
+            uptime = None
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Pi Temp", f"{pi['temp']:.1f}\u00b0C" if pi.get("temp") is not None else "—",
+                  help="Reported by the scope's own PiStatus event, not the ALPACA camera.")
+    with c2:
+        st.metric("Scope Uptime", f"{uptime:.0f} min" if uptime is not None else "—")
+
+    track = events.get("ScopeTrack") or {}
+    with c3:
+        st.metric(
+            "Tracking",
+            (track.get("state") or "—").title(),
+            delta=track.get("error") or None,
+            help="The scope's own tracking report, including any error it hit.",
+        )
+    sched = events.get("scheduler") or {}
+    with c4:
+        st.metric("Scheduler", (sched.get("state") or "—").title())
+
+    mount = events.get("mount") or {}
+    if mount:
+        equ = mount.get("equ_mode")
+        st.caption(
+            f"Mount: {'Equatorial' if equ else 'Alt-Az' if equ is False else 'mode unknown'}"
+            f"{' (confirmed)' if mount.get('equ_mode_confirmed') else ''}"
+        )
+
+    # Completed operations, newest first, so the last thing the scope did is visible.
+    st.markdown("**Recent scope-reported operations**")
+    rows = []
+    labels = {
+        "ScopeGoto": "GoTo",
+        "ScopeHome": "Home",
+        "Imaging": "Imaging",
+        "Exposure": "Exposure",
+        "PlateSolve": "Plate solve",
+        "Annotate": "Annotation",
+    }
+    for key, label in labels.items():
+        ev = events.get(key)
+        if not isinstance(ev, dict) or "state" not in ev:
+            continue
+        detail = ev.get("error")
+        if not detail and ev.get("exp_ms") is not None:
+            detail = f"{ev['exp_ms']:.0f} ms"
+        if not detail and ev.get("lapse_ms") is not None:
+            detail = f"{ev['lapse_ms'] / 1000:.1f} s"
+        rows.append(
+            {
+                "Operation": label,
+                "State": ev.get("state", "?"),
+                "Detail": detail or "—",
+                "Scope time": f"{float(ev['Timestamp']) / 60:.0f} min up"
+                if ev.get("Timestamp")
+                else "—",
+            }
+        )
+    if rows:
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No completed operations reported yet.")
 
 
 def _render_view_state(alpaca):
@@ -441,6 +561,10 @@ def _render_scope_panels(alpaca):
     # --- Native Device Telemetry ---
     st.divider()
     _render_device_health(alpaca)
+
+    # --- Scope event stream (works where get_device_state does not) ---
+    st.divider()
+    _render_event_stream(alpaca)
 
     # --- View State ---
     st.divider()

@@ -508,12 +508,61 @@ class AlpacaClient:
     def get_device_state(self) -> Optional[dict]:
         """Get native Seestar device state — battery, WiFi, storage, sensors, firmware, etc.
 
-        Uses a short 5s timeout because `get_device_state` is not whitelisted
-        on the scope's :4701 guest channel and `:4700` is PEM-gated on firmware
-        7.34 — the bridge hangs until its own timeout. A short cap lets the
-        Dashboard show its degraded warning quickly instead of freezing the UI.
+        Uses a short 5s timeout because the scope accepts :4700 but never
+        answers a request on it (the PEM/signed-verify gate), so the bridge
+        would otherwise hold the request open for its own 10s. Verified live on
+        ALPACA 1.3.4: alpyca.log reports "Failed to wait for message response.
+        10.0s" while one-way PiStatus events keep arriving. The scope DOES
+        answer standard ALPACA reads, and get_event_state() returns real data.
         """
         return self.seestar_action("get_device_state", timeout=5)
+
+    def get_event_state(self, timeout: int = 8) -> Optional[dict]:
+        """Read seestar_alp's accumulated event buffer — the one native data
+        source that works without the :4700 request channel answering.
+
+        Unlike the other helpers this is a DIRECT ALPACA action
+        (``Action=get_event_state``), not ``method_sync``: the bridge answers it
+        from state it has already collected from the scope's one-way event
+        stream, so it returns even though ``get_device_state`` and
+        ``get_view_state`` time out. Verified live on ALPACA 1.3.4.
+
+        Keys observed: scheduler, PiStatus, ScopeTrack, ScopeGoto, ScopeHome,
+        Imaging, Exposure, Annotate, PlateSolve, mount.
+        """
+        url = f"{self.alp_base_url}/telescope/0/action"
+        form_data = {
+            "Action": "get_event_state",
+            "Parameters": "{}",
+            "ClientID": str(self.client_id),
+            "ClientTransactionID": str(self._next_transaction_id()),
+        }
+        try:
+            resp = self.session.put(url, data=form_data, timeout=timeout)
+            data = resp.json()
+            if data.get("ErrorNumber", 0) != 0:
+                logger.warning(
+                    f"get_event_state error: {data.get('ErrorMessage', '')[:120]}"
+                )
+                return None
+            value = data.get("Value")
+            if not isinstance(value, dict):
+                return None
+            inner = value.get("1", value.get(1))
+            if inner is None and len(value) == 1:
+                inner = next(iter(value.values()))
+            if isinstance(inner, dict) and "result" in inner:
+                result = inner["result"]
+                if isinstance(result, str) and result.startswith("Error:"):
+                    return None
+                return result if isinstance(result, dict) else None
+            return value if any(
+                k in value for k in ("PiStatus", "ScopeTrack", "mount", "scheduler")
+            ) else None
+        except (requests.RequestException, ValueError) as e:
+            logger.warning(f"get_event_state failed: {e}")
+            return None
+
 
     def get_view_state(self) -> Optional[dict]:
         """Get current view state — mode (star/moon), stage, target name.
