@@ -173,11 +173,12 @@ def test_open_circuit_short_circuits_get():
         assert result.success is False
         assert "offline" in result.error_message
         mock_get.assert_not_called()
-        assert client.get_telescope_status() == {
-            k: None for k in
-            ("ra", "dec", "tracking", "slewing", "at_home", "at_park",
-             "site_lat", "site_long")
+        status = client.get_telescope_status()
+        assert set(status) == {
+            "ra", "dec", "altitude", "azimuth", "tracking", "slewing",
+            "at_home", "at_park", "site_lat", "site_long",
         }
+        assert all(v is None for v in status.values())
 
 
 def test_reconnect_resets_circuit():

@@ -225,6 +225,11 @@ class AlpacaClient:
         return {
             "ra": self._get("telescope", 0, "rightascension").value,
             "dec": self._get("telescope", 0, "declination").value,
+            # Altitude/Azimuth are ALPACA 1.1 Telescope properties and are
+            # served by seestar_alp (verified against :5555 — unknown names
+            # return 404, these return ErrorNumber 1031 while disconnected).
+            "altitude": self._get("telescope", 0, "altitude").value,
+            "azimuth": self._get("telescope", 0, "azimuth").value,
             "tracking": self._get("telescope", 0, "tracking").value,
             "slewing": self._get("telescope", 0, "slewing").value,
             "at_home": self._get("telescope", 0, "athome").value,
@@ -270,6 +275,12 @@ class AlpacaClient:
             "state": STATES.get(state, f"Unknown({state})"),
             "state_code": state,
             "gain": self._get("camera", 0, "gain").value,
+            # Standard ALPACA Camera properties. Whether the Seestar firmware
+            # implements them is unverified while the scope is offline; _get
+            # returns value=None on 404/1031, so the UI shows N/A rather than
+            # inventing a value.
+            "temperature": self._get("camera", 0, "temperature").value,
+            "cooler_on": self._get("camera", 0, "cooleron").value,
         }
 
     def start_exposure(self, duration_seconds: float, light: bool = True) -> AlpacaResponse:
