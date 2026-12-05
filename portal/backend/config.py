@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -23,9 +23,17 @@ class Settings(BaseSettings):
     stellarium_host: str = "localhost"
     stellarium_port: int = 8090
 
-    # Observing site (lat/lon/elevation for astronomy + weather)
-    site_latitude: float = 37.12
-    site_longitude: float = -123.45
+    # Observing site (lat/lon/elevation for astronomy + weather).
+    # SITE_LAT / SITE_LON are the names used in .env and by the Streamlit UI's
+    # config_loader; the long forms are accepted as aliases. Without both, the
+    # backend silently computed the sky for the 37.12/-123.45 placeholder —
+    # Half Moon Bay, CA — while the scope was in Concord, NH.
+    site_latitude: float = Field(
+        default=37.12, validation_alias=AliasChoices("SITE_LATITUDE", "SITE_LAT")
+    )
+    site_longitude: float = Field(
+        default=-123.45, validation_alias=AliasChoices("SITE_LONGITUDE", "SITE_LON")
+    )
     site_elevation_m: float = 0.0
     site_name: str = "My Observatory"
 

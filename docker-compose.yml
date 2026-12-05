@@ -48,6 +48,12 @@ services:
       - ALP_HOST=seestar-alp
       - ALP_PORT=5555
       - DATA_DIR=/app/data
+      # Observing site. Without these the backend falls back to the
+      # 37.12/-123.45 placeholder and computes the sky for the wrong hemisphere.
+      - SITE_LAT=${SITE_LAT:-43.1892}
+      - SITE_LON=${SITE_LON:--71.5121}
+      - SITE_NAME=${SITE_NAME:-Concord NH}
+      - SITE_ELEVATION_M=${SITE_ELEVATION_M:-85}
     volumes:
       - captures-data:/app/captures
       - gallery-db:/app/data
@@ -91,6 +97,10 @@ services:
       - ALP_HOST=seestar-alp
       - ALP_PORT=5555
       - AUTH_DISABLED=${AUTH_DISABLED:-false}
+      - SITE_LAT=${SITE_LAT:-43.1892}
+      - SITE_LON=${SITE_LON:--71.5121}
+      - SITE_NAME=${SITE_NAME:-Concord NH}
+      - SITE_ELEVATION_M=${SITE_ELEVATION_M:-85}
     volumes:
       - sessions-data:/app/sessions
     depends_on:
