@@ -154,6 +154,9 @@ def _render_current_position(alpaca, status: dict) -> None:
 def _render_manual_input(alpaca, disabled: bool = False):
     """Manual RA/Dec input with Slew button."""
     st.subheader("Manual Coordinates")
+    note = st.session_state.pop("goto_prefill_note", None)
+    if note:
+        st.caption(f"\u21b3 {note}")
     col_ra, col_dec, col_btn = st.columns([2, 2, 1])
     with col_ra:
         ra_text = st.text_input(
