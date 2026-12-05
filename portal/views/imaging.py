@@ -14,27 +14,12 @@ from clients.seestar_observer import SeestarObserverError
 from clients.sessions_client import SessionsClient
 from utils.image_processing import alpaca_imagearray_to_image, save_image
 from views.imaging_stacked import render_stacked_image_panel
+from views.live_view import render_live_view as _render_live_view
+from views.session_status import mode_label, stage_label, state_label
 
 logger = logging.getLogger(__name__)
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
-
-# Stage labels (shared with dashboard)
-STAGE_LABELS = {
-    "ContinuousExposure": "Live Preview",
-    "Stack": "Stacking",
-    "RTSP": "Video Stream",
-    "AutoGoto": "Slewing",
-    "3PPA": "Plate Solving",
-}
-
-MODE_LABELS = {
-    "star": "Deep Sky",
-    "moon": "Lunar",
-    "sun": "Solar",
-    "scenery": "Scenery",
-    "planet": "Planetary",
-}
 
 try:
     from backend.config import settings as _backend_settings
@@ -42,57 +27,6 @@ try:
     BACKEND_PORT = _backend_settings.port  # sourced from config.py / .env
 except Exception:
     BACKEND_PORT = 8503
-
-
-# --- Live View ---
-
-
-def _resolve_stream_host(alpaca) -> str:
-    """Pick the hostname the user's browser can reach the MJPEG port on.
-
-    Priority: 1) Host header from the current Streamlit request (works for
-    direct LAN IP and tunnel hostnames the browser is already using). 2) The
-    SEESTAR_PUBLIC_HOST env var (explicit override). 3) The ALP_HOST setting
-    on the client (last resort — only works if it's a real hostname, NOT the
-    docker network alias which the browser can't resolve).
-    """
-    try:
-        host_header = st.context.headers.get("host", "") if hasattr(st, "context") else ""
-    except Exception:
-        host_header = ""
-    if host_header:
-        return host_header.split(":")[0]
-    env_host = os.environ.get("SEESTAR_PUBLIC_HOST", "").strip()
-    if env_host:
-        return env_host
-    return alpaca._alp_host
-
-
-def _render_live_view(alpaca):
-    """Embed the MJPEG stream from seestar_alp.
-
-    The stream host is resolved server-side from the request's Host header so
-    it works for direct LAN IP, tunnel, or localhost without depending on
-    sandboxed-iframe JavaScript. img_stream_url uses the docker network
-    hostname which only resolves from inside containers.
-    """
-    st.subheader("Live View")
-    host = _resolve_stream_host(alpaca)
-    port = alpaca.img_stream_port
-    path = alpaca.img_stream_path
-    stream_url = f"http://{host}:{port}/{path}"
-    st.html(f'''
-        <div style="width:100%; text-align:center; background:#0a0a0a;
-                    border-radius:8px; overflow:hidden; padding:4px 0;">
-            <img src="{stream_url}"
-                 style="width:100%; max-height:70vh; object-fit:contain;"
-                 alt="Seestar Live View"
-                 onerror="this.style.display='none';
-                          this.parentElement.innerHTML=
-                          '<p style=\\'color:#888;padding:40px\\'>Stream unavailable &mdash; '
-                          +'is seestar_alp running on port {port}? Tried {host}:{port}.</p>'" />
-        </div>
-    ''')
 
 
 # --- Session Status ---
@@ -131,23 +65,24 @@ def _render_session_status(alpaca):
     is_stacking = stage == "Stack"
 
     # Get FPS and elapsed from stage-specific data
-    stage_data = view.get(stage, {})
-    fps = stage_data.get("fps")
+    # isinstance guards: the scope returns plain error strings here on
+    # firmware that rejects method_sync, and .get() on a str is a TypeError.
+    stage_data = view.get(stage)
+    fps = stage_data.get("fps") if isinstance(stage_data, dict) else None
     lapse_ms = view.get("lapse_ms", 0)
-    elapsed_min = lapse_ms / 60000 if lapse_ms else 0
+    elapsed_min = lapse_ms / 60000 if isinstance(lapse_ms, (int, float)) else 0
 
     # Frame count from Stack sub-dict
-    stack_data = view.get("Stack", {})
-    frame_count = stack_data.get("count", 0)
+    stack_data = view.get("Stack")
+    frame_count = stack_data.get("count", 0) if isinstance(stack_data, dict) else 0
 
     c1, c2, c3, c4, c5, c6 = st.columns(6)
     with c1:
-        state_display = "Working" if state == "working" else state.title()
-        st.metric("State", state_display)
+        st.metric("State", state_label(state))
     with c2:
-        st.metric("Mode", MODE_LABELS.get(mode, mode.title()))
+        st.metric("Mode", mode_label(mode))
     with c3:
-        st.metric("Stage", STAGE_LABELS.get(stage, stage))
+        st.metric("Stage", stage_label(stage))
     with c4:
         st.metric("Gain", gain if gain is not None else "N/A")
     with c5:

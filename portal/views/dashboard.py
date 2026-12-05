@@ -1,10 +1,13 @@
 """Main dashboard page - live telescope status + native device telemetry."""
 
-import streamlit as st
-import time
 import logging
+import time
+
+import streamlit as st
 
 from utils.coordinates import format_ra, format_dec
+from views.live_view import render_live_view
+from views.session_status import elapsed_label, mode_label, stage_label, state_label
 
 logger = logging.getLogger(__name__)
 
@@ -12,11 +15,18 @@ logger = logging.getLogger(__name__)
 def render_dashboard(alpaca, stellarium):
     """Render the main status dashboard."""
     st.header("\u2604\ufe0f Seestar S50 Dashboard")
-    st.caption("Live view \u2014 auto-refreshes every 2 seconds")
+
+    scope_online = bool(alpaca.connected_devices.get("telescope", False))
+    if not scope_online:
+        _render_offline_notice(alpaca)
+
+    if scope_online:
+        render_live_view(alpaca, heading="Live View", max_height="42vh")
+        st.divider()
 
     # Connection status row
     cols = st.columns(5)
-    for i, device in enumerate(["telescope", "camera", "focuser", "filterwheel", "switch"]):
+    for i, device in enumerate(alpaca.DEVICES):
         connected = alpaca.connected_devices.get(device, False)
         cols[i].metric(
             device.title(),
@@ -27,149 +37,12 @@ def render_dashboard(alpaca, stellarium):
 
     st.divider()
 
-    # Telescope status and Camera/Sensors side by side
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Mount")
-        try:
-            status = alpaca.get_telescope_status()
-            if status["ra"] is not None:
-                st.metric(
-                    "Right Ascension",
-                    format_ra(status["ra"]),
-                    help="Current RA in J2000 epoch (hours, minutes, seconds)",
-                )
-                st.metric(
-                    "Declination",
-                    format_dec(status["dec"]),
-                    help="Current Dec in J2000 epoch (degrees, arcmin, arcsec)",
-                )
-                st.metric(
-                    "Tracking",
-                    "ON" if status["tracking"] else "OFF",
-                    help="Sidereal tracking compensates for Earth's rotation",
-                )
+    # Panels below read the scope, so there is nothing to show while it is
+    # offline; the live-view tile above is the one thing that can still work.
+    if scope_online:
+        _render_scope_panels(alpaca)
 
-                status_text = []
-                if status["slewing"]:
-                    status_text.append("SLEWING")
-                if status["at_home"]:
-                    status_text.append("HOME")
-                if status["at_park"]:
-                    status_text.append("PARKED")
-                st.metric(
-                    "Status",
-                    " | ".join(status_text) if status_text else "Ready",
-                    help="Ready = idle, SLEWING = moving to target, PARKED = safe position",
-                )
-            else:
-                st.warning("Telescope not responding")
-        except Exception as e:
-            st.error(f"Could not read telescope status: {e}")
-
-    with col2:
-        st.subheader("Camera & Sensors")
-        try:
-            cam = alpaca.get_camera_status()
-            st.metric(
-                "Camera State", cam["state"], help="Idle, Exposing, Reading, Download, or Error"
-            )
-            st.metric(
-                "Gain",
-                cam["gain"],
-                help="Sony IMX462 sensor gain (0\u2013400). Higher = brighter but noisier",
-            )
-        except Exception as e:
-            st.error(f"Camera status error: {e}")
-
-        try:
-            focus = alpaca.get_focuser_status()
-            st.metric(
-                "Focuser Position",
-                focus["position"],
-                help="Relative focuser step position (lower = closer to sensor)",
-            )
-            temp = focus["temperature"]
-            temp_str = (
-                f"{temp:.1f}\u00b0C / {temp * 9 / 5 + 32:.1f}\u00b0F" if temp is not None else "N/A"
-            )
-            st.metric(
-                "Temperature",
-                temp_str,
-                help="Focuser/sensor temperature \u2014 affects focus drift over time",
-            )
-        except Exception as e:
-            st.error(f"Focuser status error: {e}")
-
-        try:
-            filter_names = alpaca.get_filter_names()
-            filter_pos = alpaca.get_filter_position()
-            current_filter = (
-                filter_names[filter_pos]
-                if filter_names and filter_pos is not None and filter_pos < len(filter_names)
-                else "Unknown"
-            )
-            st.metric(
-                "Filter",
-                current_filter,
-                help="Dark = no filter, IR = infrared cut, LP = light pollution",
-            )
-        except Exception as e:
-            st.error(f"Filter wheel error: {e}")
-
-        try:
-            dew = alpaca.get_dew_heater()
-            st.metric(
-                "Dew Heater",
-                "ON" if dew else "OFF",
-                help="Prevents condensation on the lens in humid conditions",
-            )
-        except Exception as e:
-            st.error(f"Dew heater error: {e}")
-
-    # --- Native Device Telemetry ---
-    st.divider()
-    _render_device_health(alpaca)
-
-    # --- View State ---
-    st.divider()
-    _render_view_state(alpaca)
-
-    # Stellarium connection status
-    st.divider()
-    st.subheader("Stellarium")
-    if stellarium.is_available():
-        obj = stellarium.get_selected_object()
-        if obj:
-            st.success(f"Selected: **{obj.name}** ({obj.object_type}) in {obj.constellation}")
-            st.write(
-                f"RA: {format_ra(obj.ra_j2000_hours)} | "
-                f"Dec: {format_dec(obj.dec_j2000_degrees)} | "
-                f"Alt: {obj.altitude:.1f}\u00b0 | Mag: {obj.magnitude:.1f}"
-            )
-            if obj.above_horizon:
-                if st.button(
-                    "Slew to Selected Object",
-                    type="primary",
-                    help="Send a GoTo command to slew the telescope to this object",
-                ):
-                    resp = alpaca.slew_to(obj.ra_j2000_hours, obj.dec_j2000_degrees)
-                    if resp.success:
-                        st.session_state["slewing_target"] = obj.name
-                    else:
-                        st.error(f"Slew failed: {resp.error_message}")
-            else:
-                st.warning(f"{obj.name} is below the horizon")
-        else:
-            st.info("No object selected in Stellarium. Click on something in the sky map.")
-    else:
-        st.warning(
-            f"Stellarium Remote Control not reachable at {stellarium.base_url}. "
-            "Enable it in Stellarium: Configuration → Plugins → Remote Control → "
-            "Configure → Start server. "
-            "If Stellarium runs on a different machine than the portal, set "
-            "STELLARIUM_HOST=<ip> in your .env file."
-        )
+    _render_stellarium_panel(alpaca, stellarium)
 
     # Auto-refresh controls
     st.divider()
@@ -187,6 +60,29 @@ def render_dashboard(alpaca, stellarium):
     if auto_refresh:
         time.sleep(5)
         st.rerun()
+
+
+
+def _render_offline_notice(alpaca) -> None:
+    """One clear statement that the scope is down, instead of a wall of warnings."""
+    st.error(
+        "\U0001f50c **Scope offline.** No ALPACA response from "
+        f"`{alpaca.host}:{alpaca.port}`, so telescope, camera, focuser, "
+        "filter wheel and switch telemetry are unavailable."
+    )
+    with st.expander("How to bring the S50 back"):
+        st.markdown(
+            f"""
+1. Power on the S50 and wait ~2 minutes for it to boot.
+2. Confirm it is on this network: `ping {alpaca.host}`
+3. Confirm ALPACA is enabled — the Seestar app turns it **off** after a
+   firmware update. Check the scope's web UI on port 80.
+4. Press **\u26a1 Reconnect All** in the sidebar.
+
+If the scope's address changed, update `ip_address` in `portal/config.toml`
+(the UI reads that file, not `.env`) and restart the UI container.
+"""
+        )
 
 
 def _render_device_health(alpaca):
@@ -380,32 +276,17 @@ def _render_view_state(alpaca):
         col_state, col_mode, col_stage, col_target = st.columns(4)
 
         with col_state:
-            if state == "working":
-                st.metric("State", "Working", help="Seestar is actively imaging")
-            elif state == "idle":
-                st.metric("State", "Idle")
-            else:
-                st.metric("State", state.title())
+            st.metric(
+                "State",
+                state_label(state),
+                help="Working = the scope is actively imaging",
+            )
 
         with col_mode:
-            mode_labels = {
-                "star": "Deep Sky",
-                "moon": "Lunar",
-                "sun": "Solar",
-                "scenery": "Scenery",
-                "planet": "Planetary",
-            }
-            st.metric("Mode", mode_labels.get(mode, mode.title()), help=f"Raw mode: {mode}")
+            st.metric("Mode", mode_label(mode), help=f"Raw mode: {mode}")
 
         with col_stage:
-            stage_labels = {
-                "ContinuousExposure": "Live Preview",
-                "Stack": "Stacking",
-                "RTSP": "Video Stream",
-                "AutoGoto": "Slewing",
-                "3PPA": "Plate Solving",
-            }
-            st.metric("Stage", stage_labels.get(stage, stage), help=f"Raw stage: {stage}")
+            st.metric("Stage", stage_label(stage), help=f"Raw stage: {stage}")
 
         with col_target:
             st.metric(
@@ -425,21 +306,169 @@ def _render_view_state(alpaca):
             st.metric("LP Filter", "ON" if lp_filter else "OFF", help="Light pollution filter")
 
         with col_fps:
-            # Get FPS from the active stage data
-            stage_data = view.get(stage, {})
-            fps = stage_data.get("fps")
+            # FPS lives in the sub-dict named after the active stage.
+            stage_data = view.get(stage)
+            fps = stage_data.get("fps") if isinstance(stage_data, dict) else None
             if fps is not None:
                 st.metric("FPS", f"{fps:.1f}")
 
         with col_elapsed:
-            lapse_ms = view.get("lapse_ms", 0)
-            if lapse_ms > 0:
-                mins = lapse_ms / 60000
-                if mins >= 60:
-                    st.metric("Elapsed", f"{mins / 60:.1f}h")
-                else:
-                    st.metric("Elapsed", f"{mins:.0f}m")
+            elapsed = elapsed_label(view.get("lapse_ms", 0))
+            if elapsed:
+                st.metric("Elapsed", elapsed)
 
     except Exception as e:
         logger.error(f"View state error: {e}")
         st.info("View state unavailable")
+
+
+def _render_scope_panels(alpaca):
+    """Mount, camera/sensors, native health, and view state."""
+
+    # Telescope status and Camera/Sensors side by side
+    col1, col2 = st.columns(2)
+    with col1:
+        st.subheader("Mount")
+        try:
+            status = alpaca.get_telescope_status()
+            if status["ra"] is not None:
+                st.metric(
+                    "Right Ascension",
+                    format_ra(status["ra"]),
+                    help="Current RA in J2000 epoch (hours, minutes, seconds)",
+                )
+                st.metric(
+                    "Declination",
+                    format_dec(status["dec"]),
+                    help="Current Dec in J2000 epoch (degrees, arcmin, arcsec)",
+                )
+                st.metric(
+                    "Tracking",
+                    "ON" if status["tracking"] else "OFF",
+                    help="Sidereal tracking compensates for Earth's rotation",
+                )
+
+                status_text = []
+                if status["slewing"]:
+                    status_text.append("SLEWING")
+                if status["at_home"]:
+                    status_text.append("HOME")
+                if status["at_park"]:
+                    status_text.append("PARKED")
+                st.metric(
+                    "Status",
+                    " | ".join(status_text) if status_text else "Ready",
+                    help="Ready = idle, SLEWING = moving to target, PARKED = safe position",
+                )
+            else:
+                st.warning("Telescope not responding")
+        except Exception as e:
+            st.error(f"Could not read telescope status: {e}")
+
+    with col2:
+        st.subheader("Camera & Sensors")
+        try:
+            cam = alpaca.get_camera_status()
+            st.metric(
+                "Camera State", cam["state"], help="Idle, Exposing, Reading, Download, or Error"
+            )
+            st.metric(
+                "Gain",
+                cam["gain"],
+                help="Sony IMX462 sensor gain (0\u2013400). Higher = brighter but noisier",
+            )
+        except Exception as e:
+            st.error(f"Camera status error: {e}")
+
+        try:
+            focus = alpaca.get_focuser_status()
+            st.metric(
+                "Focuser Position",
+                focus["position"],
+                help="Relative focuser step position (lower = closer to sensor)",
+            )
+            temp = focus["temperature"]
+            temp_str = (
+                f"{temp:.1f}\u00b0C / {temp * 9 / 5 + 32:.1f}\u00b0F" if temp is not None else "N/A"
+            )
+            st.metric(
+                "Temperature",
+                temp_str,
+                help="Focuser/sensor temperature \u2014 affects focus drift over time",
+            )
+        except Exception as e:
+            st.error(f"Focuser status error: {e}")
+
+        try:
+            filter_names = alpaca.get_filter_names()
+            filter_pos = alpaca.get_filter_position()
+            current_filter = (
+                filter_names[filter_pos]
+                if filter_names and filter_pos is not None and filter_pos < len(filter_names)
+                else "Unknown"
+            )
+            st.metric(
+                "Filter",
+                current_filter,
+                help="Dark = no filter, IR = infrared cut, LP = light pollution",
+            )
+        except Exception as e:
+            st.error(f"Filter wheel error: {e}")
+
+        try:
+            dew = alpaca.get_dew_heater()
+            st.metric(
+                "Dew Heater",
+                "ON" if dew else "OFF",
+                help="Prevents condensation on the lens in humid conditions",
+            )
+        except Exception as e:
+            st.error(f"Dew heater error: {e}")
+
+    # --- Native Device Telemetry ---
+    st.divider()
+    _render_device_health(alpaca)
+
+    # --- View State ---
+    st.divider()
+    _render_view_state(alpaca)
+
+
+def _render_stellarium_panel(alpaca, stellarium):
+    """Stellarium is independent of the scope: it works while the S50 is off."""
+
+    # Stellarium connection status
+    st.divider()
+    st.subheader("Stellarium")
+    if stellarium.is_available():
+        obj = stellarium.get_selected_object()
+        if obj:
+            st.success(f"Selected: **{obj.name}** ({obj.object_type}) in {obj.constellation}")
+            st.write(
+                f"RA: {format_ra(obj.ra_j2000_hours)} | "
+                f"Dec: {format_dec(obj.dec_j2000_degrees)} | "
+                f"Alt: {obj.altitude:.1f}\u00b0 | Mag: {obj.magnitude:.1f}"
+            )
+            if obj.above_horizon:
+                if st.button(
+                    "Slew to Selected Object",
+                    type="primary",
+                    help="Send a GoTo command to slew the telescope to this object",
+                ):
+                    resp = alpaca.slew_to(obj.ra_j2000_hours, obj.dec_j2000_degrees)
+                    if resp.success:
+                        st.session_state["slewing_target"] = obj.name
+                    else:
+                        st.error(f"Slew failed: {resp.error_message}")
+            else:
+                st.warning(f"{obj.name} is below the horizon")
+        else:
+            st.info("No object selected in Stellarium. Click on something in the sky map.")
+    else:
+        st.warning(
+            f"Stellarium Remote Control not reachable at {stellarium.base_url}. "
+            "Enable it in Stellarium: Configuration → Plugins → Remote Control → "
+            "Configure → Start server. "
+            "If Stellarium runs on a different machine than the portal, set "
+            "STELLARIUM_HOST=<ip> in your .env file."
+        )
