@@ -4,13 +4,14 @@ Streamlit interface for V-curve autofocus with HFR metric.
 Calls FastAPI backend at BACKEND_URL/api/autofocus/*.
 """
 
-import os
-import streamlit as st
-import requests
 import logging
-from typing import Optional, Dict, Any
+import os
+from typing import Any, Dict, Optional
+
 import pandas as pd
 import plotly.graph_objects as go
+import requests
+import streamlit as st
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +25,28 @@ def render_autofocus(alpaca):
     Args:
         alpaca: AlpacaClient instance (for context, not used directly)
     """
-    st.title("🎯 Auto-Focus (V-Curve)")
-    st.markdown("Automated focusing using Half-Flux Radius (HFR) metric")
+    from views.theme import render_page_header
+
+    render_page_header(
+        "\U0001f3af Auto-Focus (V-Curve)",
+        "Automated focusing using the Half-Flux Radius (HFR) metric. "
+        "The sweep runs on the backend and moves the focuser to the fitted "
+        "peak when it finishes.",
+    )
+
+    if not alpaca.connected_devices.get("focuser"):
+        st.info(
+            f"\U0001f50c No focuser at `{alpaca.host}:{alpaca.port}` — the sweep "
+            "will fail until the scope is connected. Manual moves live on the "
+            "Focus page."
+        )
 
     # Check backend connectivity
     if not check_backend_health():
         st.error(
-            f"⚠️ Backend API is not reachable at {BACKEND_URL}. Start the FastAPI backend first."
+            f"\u26a0\ufe0f Backend API is not reachable at {BACKEND_URL}. "
+            "Start it with `docker compose up -d seestar-portal-backend`."
         )
-        st.code("cd backend && uvicorn main:app --host 0.0.0.0 --port 8503", language="bash")
         return
 
     # Get current autofocus status
@@ -61,8 +75,22 @@ def render_autofocus(alpaca):
 
     st.divider()
 
-    # Results display
-    if latest_result:
+    # Results display. A sweep runs for minutes and this page used to render
+    # the status exactly once: the "running" banner stayed up until the user
+    # pressed Refresh Status, and the finished result never appeared on its own.
+    if is_running:
+        @st.fragment(run_every=3)
+        def _running():
+            live = get_autofocus_status() or status
+            if live.get("running"):
+                st.info("\U0001f504 Autofocus sweep in progress — refreshing every 3s.")
+                return
+            render_results(live.get("latest_result") or {})
+            if st.button("\u2797 Dismiss and re-scan"):
+                st.rerun()
+
+        _running()
+    elif latest_result:
         render_results(latest_result)
     else:
         st.info("No autofocus results yet. Configure and start a routine above.")
@@ -294,13 +322,15 @@ def render_results(result: Dict[str, Any]):
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
+        # `is not None`, not truthiness: step 0 is a legitimate focuser
+        # position and used to make the metric disappear.
         optimal = result.get("optimal_position")
-        if optimal:
+        if optimal is not None:
             st.metric("Optimal Position", f"{optimal}")
 
     with col2:
         initial = result.get("initial_position")
-        if initial:
+        if initial is not None:
             st.metric("Initial Position", f"{initial}")
 
     with col3:
@@ -313,6 +343,16 @@ def render_results(result: Dict[str, Any]):
         if v_curve_fit:
             r_squared = v_curve_fit.get("r_squared", 0)
             st.metric("R² Fit Quality", f"{r_squared:.3f}")
+
+    final_position = result.get("final_position")
+    if optimal is not None and final_position is not None:
+        if final_position == optimal:
+            st.caption(f"\u2705 Focuser ended at the fitted position ({final_position}).")
+        else:
+            st.warning(
+                f"\u26a0\ufe0f The fit says {optimal} but the routine reports ending "
+                f"at {final_position}. Check the mount before imaging."
+            )
 
     st.divider()
 
