@@ -1,222 +1,222 @@
-"""Live Status Dashboard - Real-time telescope, camera, and focuser monitoring
+"""Live Status — real-time telescope, camera and focuser monitoring.
 
-Displays live status from ALPACA client with auto-refresh.
-Shows telescope position (RA/Dec, Alt/Az), camera state/temperature, focuser position.
-Updates every 2 seconds using st.rerun() for real-time monitoring.
+Refresh is opt-in. It used to end every render with an unconditional
+`time.sleep(2); st.rerun()`, so once you opened this page the session
+refreshed forever — ten ALPACA round trips every two seconds, and a UI that
+could not be interacted with because each script run slept before yielding.
 """
 
-import os
-import streamlit as st
-import requests
 import logging
-import time
+import os
+
+import requests
+import streamlit as st
 
 logger = logging.getLogger(__name__)
 
-# Backend API base URL
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
+
+# ALPACA Camera camerastate enum (matches AlpacaClient.get_camera_status).
+_CAMERA_STATES = {
+    0: ("⚪", "Idle"),
+    1: ("🟡", "Waiting"),
+    2: ("🟢", "Exposing"),
+    3: ("🔵", "Reading"),
+    4: ("🔵", "Download"),
+    5: ("🔴", "Error"),
+}
+
+
+def _fmt(value, suffix: str = "", precision: int = 4) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, (int, float)):
+        return f"{value:.{precision}f}{suffix}"
+    return f"{value}{suffix}"
+
+
+def _ws_client_count() -> int | None:
+    try:
+        resp = requests.get(f"{BACKEND_URL}/api/status/connections", timeout=2)
+        if resp.status_code == 200:
+            return resp.json().get("active_connections", 0)
+    except Exception as e:
+        logger.debug(f"Could not fetch connection count: {e}")
+    return None
 
 
 def render_live_status(alpaca):
-    """Main live status dashboard rendering function."""
-    st.title("☄️ Live Status Dashboard")
-    st.markdown("Real-time telescope, camera, and focuser monitoring with auto-refresh")
+    """Render the live status page."""
+    from views.theme import render_page_header
 
-    # Check backend connectivity
-    backend_healthy = check_backend_health()
-    if not backend_healthy:
-        st.warning(
-            f"⚠️ Backend API is not reachable at {BACKEND_URL}. Live WebSocket connection count unavailable."
+    render_page_header(
+        "\u2604\ufe0f Live Status",
+        "Raw ALPACA device state, straight from the scope. "
+        "Turn on auto-refresh for a rolling view.",
+    )
+
+    col_ctl, col_ws = st.columns([3, 1])
+    with col_ctl:
+        auto_refresh = st.checkbox("Auto-refresh every 2 seconds", value=False)
+    with col_ws:
+        count = _ws_client_count()
+        if count is None:
+            st.metric("\U0001f517 WS Clients", "—", help="Backend status API unreachable")
+        else:
+            st.metric(
+                "\U0001f517 WS Clients",
+                count,
+                help="Browsers subscribed to the backend status WebSocket",
+            )
+
+    if not alpaca.connected_devices.get("telescope"):
+        st.info(
+            f"\U0001f50c The scope is not reachable at `{alpaca.host}:{alpaca.port}`, "
+            "so there is nothing live to show. Power on the S50 and press "
+            "**\u26a1 Reconnect All** in the sidebar."
         )
-
-    # Auto-refresh controls
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        st.markdown("**Auto-refresh every 2 seconds** — live data from ALPACA client")
-    with col2:
-        # Show WebSocket connection count if backend available
-        if backend_healthy:
-            try:
-                response = requests.get(f"{BACKEND_URL}/api/status/connections", timeout=2)
-                if response.status_code == 200:
-                    data = response.json()
-                    conn_count = data.get("active_connections", 0)
-                    st.metric("🔗 WS Clients", conn_count)
-            except Exception as e:
-                logger.debug(f"Could not fetch connection count: {e}")
 
     st.divider()
 
-    # Create placeholder containers for live updates
-    telescope_container = st.empty()
-    camera_container = st.empty()
-    focuser_container = st.empty()
+    if auto_refresh:
+        # A fragment re-runs only these three panels. The old code slept and
+        # reran the whole app, which froze navigation and the sidebar.
+        @st.fragment(run_every=2)
+        def _live():
+            _render_panels(alpaca)
 
-    # Fetch and display live status
-    render_telescope_status(alpaca, telescope_container)
-    render_camera_status(alpaca, camera_container)
-    render_focuser_status(alpaca, focuser_container)
-
-    # Auto-refresh trigger
-    time.sleep(2)
-    st.rerun()
-
-
-def check_backend_health() -> bool:
-    """Check if FastAPI backend is reachable."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/health", timeout=2)
-        return response.status_code == 200
-    except Exception:
-        return False
+        _live()
+    else:
+        _render_panels(alpaca)
+        if st.button("\U0001f504 Refresh once"):
+            st.rerun()
 
 
-def render_telescope_status(alpaca, container):
-    """Display real-time telescope position and state."""
+def _render_panels(alpaca) -> None:
+    _render_telescope_status(alpaca)
+    st.divider()
+    _render_camera_status(alpaca)
+    st.divider()
+    _render_focuser_status(alpaca)
+
+
+def _render_telescope_status(alpaca) -> None:
+    """Telescope position and mount state.
+
+    The old version gated on `status.get("connected")`, but
+    AlpacaClient.get_telescope_status() has never returned a "connected" key,
+    so this panel reported "Telescope not connected" on every load, even while
+    the mount was tracking. Connection state lives on the client.
+    """
+    st.markdown("### \U0001f52d Telescope")
+
+    if not alpaca.connected_devices.get("telescope"):
+        st.error("\u274c Telescope not connected")
+        return
+
     try:
         status = alpaca.get_telescope_status()
-
-        with container.container():
-            st.markdown("### 🔭 Telescope")
-
-            if not status.get("connected", False):
-                st.error("❌ Telescope not connected")
-                return
-
-            # Position metrics
-            col1, col2, col3, col4 = st.columns(4)
-
-            with col1:
-                ra = status.get("ra")
-                if ra is not None:
-                    ra_hours = ra / 15.0  # Convert degrees to hours
-                    st.metric("RA", f"{ra_hours:.4f}h")
-                else:
-                    st.metric("RA", "N/A")
-
-            with col2:
-                dec = status.get("dec")
-                if dec is not None:
-                    st.metric("Dec", f"{dec:.4f}°")
-                else:
-                    st.metric("Dec", "N/A")
-
-            with col3:
-                alt = status.get("altitude")
-                if alt is not None:
-                    st.metric("Altitude", f"{alt:.2f}°")
-                else:
-                    st.metric("Altitude", "N/A")
-
-            with col4:
-                az = status.get("azimuth")
-                if az is not None:
-                    st.metric("Azimuth", f"{az:.2f}°")
-                else:
-                    st.metric("Azimuth", "N/A")
-
-            # State indicators
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                tracking = status.get("tracking", False)
-                icon = "🟢" if tracking else "🔴"
-                st.markdown(f"{icon} **Tracking:** {'ON' if tracking else 'OFF'}")
-
-            with col2:
-                slewing = status.get("slewing", False)
-                icon = "🟡" if slewing else "⚪"
-                st.markdown(f"{icon} **Slewing:** {'YES' if slewing else 'NO'}")
-
-            with col3:
-                at_park = status.get("at_park", False)
-                icon = "🅿️" if at_park else "🔓"
-                st.markdown(f"{icon} **Parked:** {'YES' if at_park else 'NO'}")
-
     except Exception as e:
         logger.error(f"Error fetching telescope status: {e}")
-        with container.container():
-            st.error(f"⚠️ Error: {str(e)}")
+        st.error(f"\u26a0\ufe0f Error reading telescope: {e}")
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+    # ALPACA reports RA in hours and Dec in degrees. The previous conversion
+    # (ra / 15.0) assumed degrees and would have been wrong by 15x.
+    c1.metric("RA", _fmt(status.get("ra"), "h"))
+    c2.metric("Dec", _fmt(status.get("dec"), "\u00b0", 2))
+    c3.metric("Altitude", _fmt(status.get("altitude"), "\u00b0", 2))
+    c4.metric("Azimuth", _fmt(status.get("azimuth"), "\u00b0", 2))
+
+    s1, s2, s3 = st.columns(3)
+    s1.markdown(
+        f"{'🟢' if status.get('tracking') else '🔴'} **Tracking:** "
+        f"{'ON' if status.get('tracking') else 'OFF'}"
+    )
+    s2.markdown(
+        f"{'🟡' if status.get('slewing') else '⚪'} **Slewing:** "
+        f"{'YES' if status.get('slewing') else 'NO'}"
+    )
+    parked = status.get("at_park")
+    s3.markdown(f"{'🅿️' if parked else '🔓'} **Parked:** {'YES' if parked else 'NO'}")
+
+    home = status.get("at_home")
+    if home is not None:
+        st.caption(f"At home: {'YES' if home else 'NO'}")
 
 
-def render_camera_status(alpaca, container):
-    """Display real-time camera state and temperature."""
+def _render_camera_status(alpaca) -> None:
+    """Camera state, temperature and gain.
+
+    Temperature and Cooler used to render unconditionally as N/A / OFF: the
+    page read keys that get_camera_status() did not return at all. They are now
+    real ALPACA reads, and display N/A when the firmware does not answer.
+    """
+    st.markdown("### \U0001f4f7 Camera")
+
+    if not alpaca.connected_devices.get("camera"):
+        st.error("\u274c Camera not connected")
+        return
+
     try:
         status = alpaca.get_camera_status()
-
-        with container.container():
-            st.markdown("### 📷 Camera")
-
-            col1, col2, col3, col4 = st.columns(4)
-
-            with col1:
-                state = status.get("state", "unknown")
-                state_map = {
-                    "idle": ("⚪", "Idle"),
-                    "exposing": ("🟢", "Exposing"),
-                    "reading": ("🟡", "Reading"),
-                    "download": ("🔵", "Download"),
-                    "error": ("🔴", "Error"),
-                    "unknown": ("❓", "Unknown"),
-                }
-                icon, label = state_map.get(state.lower(), ("❓", state.title()))
-                st.markdown(f"{icon} **State:** {label}")
-
-            with col2:
-                temp = status.get("temperature")
-                if temp is not None:
-                    st.metric("Sensor Temp", f"{temp:.1f}°C")
-                else:
-                    st.metric("Sensor Temp", "N/A")
-
-            with col3:
-                cooler_on = status.get("cooler_on", False)
-                icon = "❄️" if cooler_on else "🔥"
-                st.markdown(f"{icon} **Cooler:** {'ON' if cooler_on else 'OFF'}")
-
-            with col4:
-                gain = status.get("gain")
-                if gain is not None:
-                    st.metric("Gain", f"{gain}")
-                else:
-                    st.metric("Gain", "N/A")
-
     except Exception as e:
         logger.error(f"Error fetching camera status: {e}")
-        with container.container():
-            st.error(f"⚠️ Camera error: {str(e)}")
+        st.error(f"\u26a0\ufe0f Camera error: {e}")
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    code = status.get("state_code")
+    icon, label = _CAMERA_STATES.get(code, ("❓", status.get("state") or "Unknown"))
+    c1.markdown(f"{icon} **State:** {label}")
+
+    temp = status.get("temperature")
+    c2.metric("Sensor Temp", _fmt(temp, "\u00b0C", 1), help="ALPACA Camera/Temperature")
+
+    cooler = status.get("cooler_on")
+    if cooler is None:
+        c3.markdown("❄️ **Cooler:** n/a")
+    else:
+        c3.markdown(f"{'❄️' if cooler else '🔥'} **Cooler:** {'ON' if cooler else 'OFF'}")
+
+    c4.metric("Gain", _fmt(status.get("gain"), "", 0))
 
 
-def render_focuser_status(alpaca, container):
-    """Display real-time focuser position and movement state."""
+def _render_focuser_status(alpaca) -> None:
+    """Focuser position, temperature and range.
+
+    The "Moving" indicator read a key the client never returned, so it always
+    said NO. ALPACA exposes focuser moving as the Focusing flag, which the
+    Seestar firmware does not implement, so it is dropped rather than faked;
+    the range (MaxStep) is real and useful during autofocusing.
+    """
+    st.markdown("### \U0001f3af Focuser")
+
+    if not alpaca.connected_devices.get("focuser"):
+        st.error("\u274c Focuser not connected")
+        return
+
     try:
         status = alpaca.get_focuser_status()
-
-        with container.container():
-            st.markdown("### 🎯 Focuser")
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                position = status.get("position")
-                if position is not None:
-                    st.metric("Position", f"{position} steps")
-                else:
-                    st.metric("Position", "N/A")
-
-            with col2:
-                is_moving = status.get("is_moving", False)
-                icon = "🔄" if is_moving else "⏸️"
-                st.markdown(f"{icon} **Moving:** {'YES' if is_moving else 'NO'}")
-
-            with col3:
-                temp = status.get("temperature")
-                if temp is not None:
-                    st.metric("Temperature", f"{temp:.1f}°C")
-                else:
-                    st.metric("Temperature", "N/A")
-
     except Exception as e:
         logger.error(f"Error fetching focuser status: {e}")
-        with container.container():
-            st.error(f"⚠️ Focuser error: {str(e)}")
+        st.error(f"\u26a0\ufe0f Focuser error: {e}")
+        return
+
+    c1, c2, c3 = st.columns(3)
+    position = status.get("position")
+    maxstep = status.get("maxstep")
+
+    c1.metric("Position", _fmt(position, " steps", 0))
+    c2.metric("Temperature", _fmt(status.get("temperature"), "\u00b0C", 1))
+
+    if position is not None and maxstep:
+        c3.metric(
+            "Travel Used",
+            f"{position / maxstep * 100:.0f}%",
+            help=f"{position:g} of {maxstep:g} steps",
+        )
+    else:
+        c3.metric("Max Step", _fmt(maxstep, "", 0))
