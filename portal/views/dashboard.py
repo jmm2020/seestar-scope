@@ -26,7 +26,15 @@ def render_dashboard(alpaca, stellarium):
         _render_offline_notice(alpaca)
 
     if scope_online:
-        render_live_view(alpaca, heading="Live View", max_height="42vh")
+        from views.live_view import render_snapshot_view, scope_streaming
+
+        if scope_streaming(alpaca):
+            render_live_view(alpaca, heading="Live View", max_height="42vh")
+        else:
+            render_snapshot_view(
+                alpaca,
+                heading="Live View (ALPACA capture \u00b7 no scope stream)",
+            )
         st.divider()
 
     # Connection status row

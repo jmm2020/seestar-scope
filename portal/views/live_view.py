@@ -6,6 +6,8 @@ subtitle without actually rendering one.
 """
 
 import os
+import socket
+import time
 
 import streamlit as st
 
@@ -57,3 +59,107 @@ def render_live_view(alpaca, *, heading: str = "Live View", max_height: str = "7
         </div>
     """)
     st.caption(f"Streaming from `{host}:{port}/{path}` via seestar_alp")
+
+def scope_streaming(alpaca, timeout: float = 1.5) -> bool:
+    """True if the scope is actually pushing imaging frames to :4800.
+
+    The seestar_alp MJPEG stream at /0/vid only carries real pixels when the
+    scope has started its view mode, which requires a command on the native
+    :4700 JSON-RPC channel. On the firmware tested 2026-12-05 (ALPACA 1.3.4)
+    that channel accepts a connection and never answers, so :4800 sits open
+    while sending zero bytes and the MJPEG tile is a black placeholder.
+    Checking the data port directly is honest and cheap.
+    """
+    host = alpaca.host
+    port = 4800
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except OSError:
+        return False
+    sock.settimeout(timeout)
+    try:
+        data = sock.recv(4096)
+        return len(data) > 0
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def render_snapshot_view(alpaca, heading: str = "Live View (ALPACA capture)") -> None:
+    """Live imaging built from ALPACA exposures instead of the MJPEG stream.
+
+    Standard ALPACA camera control works against the scope even when the native
+    JSON-RPC channel does not: start_exposure() transitions the camera through
+    Exposing -> Idle, is_image_ready() flips, and get_image_array() returns a
+    real 1080x1920 frame. That makes a slow-refresh snapshot the only live
+    imaging actually available right now, rather than a black stream.
+    """
+    st.subheader(heading)
+
+    col_exp, col_auto = st.columns([1, 3])
+    with col_exp:
+        exposure_s = st.number_input(
+            "Exposure (s)", 0.5, 10.0, 2.0, 0.5,
+            key="snap_exposure",
+            help="Short exposures update faster; longer ones show fainter sky.",
+        )
+    with col_auto:
+        auto = st.checkbox(
+            "Keep capturing", value=False, key="snap_auto",
+            help="Re-shoot after every render. Each frame costs the exposure "
+            "time plus readout, so this is a slow live view, not video.",
+        )
+
+    cached = st.session_state.get("snap_frame")
+    if cached:
+        image, when = cached
+        st.image(image, use_container_width=True)
+        age = time.time() - when
+        st.caption(f"Captured {age:.0f}s ago \u00b7 {exposure_s:g}s exposure \u00b7 via ALPACA")
+        if st.button("\u23f5 Capture another frame", key="snap_again", type="primary"):
+            _capture_frame(alpaca, exposure_s)
+    else:
+        st.caption("No snapshot yet.")
+        if st.button("\U0001f4f8 Capture a frame", key="snap_first", type="primary"):
+            _capture_frame(alpaca, exposure_s)
+
+    if auto and cached:
+        time.sleep(1)
+        st.rerun()
+
+
+def _capture_frame(alpaca, exposure_s: float) -> None:
+    """Expose, wait for readout, and stash the decoded frame."""
+    from utils.image_processing import alpaca_imagearray_to_image
+
+    with st.spinner(f"Exposing for {exposure_s:g}s..."):
+        resp = alpaca.start_exposure(exposure_s, light=True)
+        if not resp.success:
+            st.error(
+                f"Camera refused the exposure: "
+                f"{resp.error_message or f'error {resp.error_number}'}"
+            )
+            return
+        deadline = time.time() + exposure_s + 25
+        while time.time() < deadline:
+            time.sleep(1)
+            try:
+                if alpaca.is_image_ready():
+                    break
+            except Exception:
+                continue
+        else:
+            st.error(f"No frame came back within {exposure_s + 25:.0f}s.")
+            return
+
+        data = alpaca.get_image_array()
+        if not data:
+            st.error("Camera reported the image ready but returned no pixel data.")
+            return
+        image = alpaca_imagearray_to_image(data)
+        if image is None:
+            st.error("Could not decode the returned pixel array.")
+            return
+        st.session_state["snap_frame"] = (image, time.time())
+    st.rerun()

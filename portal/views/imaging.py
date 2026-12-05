@@ -30,6 +30,28 @@ except Exception:
 
 
 
+
+def _live_mode(alpaca) -> str:
+    """Which live-view implementation to use.
+
+    The seestar_alp MJPEG stream needs the scope's native view mode, started
+    over the :4700 JSON-RPC channel. When that channel is unresponsive the
+    stream serves a black placeholder and the page looks broken even though the
+    portal is behaving. ALPACA capture still works in that state, so fall back
+    to it instead of showing nothing.
+    """
+    from views.live_view import scope_streaming
+
+    if scope_streaming(alpaca):
+        return "stream"
+    st.session_state["live_view_reason"] = (
+        "The scope is not pushing frames to :4800 \u2014 its native view channel "
+        "is not answering \u2014 so the MJPEG stream would only be a black "
+        "placeholder. Showing ALPACA captures instead."
+    )
+    return "snapshot"
+
+
 # --- Session Status ---
 
 
@@ -1158,7 +1180,12 @@ def render_imaging(alpaca, config):
         st.session_state["active_session_id"] = None
 
     # Live MJPEG stream
-    _render_live_view(alpaca)
+    if _live_mode(alpaca) == "snapshot":
+        from views.live_view import render_snapshot_view
+
+        render_snapshot_view(alpaca)
+    else:
+        _render_live_view(alpaca)
 
     st.divider()
 
