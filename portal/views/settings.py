@@ -416,6 +416,23 @@ def render_settings(config, alpaca=None, stellarium=None):
                     desc_resp.json().get("Value", "N/A") if desc_resp.status_code == 200 else "N/A"
                 )
                 drv = drv_resp.json().get("Value", "N/A") if drv_resp.status_code == 200 else "N/A"
-                st.text(f"{device.title():15s}  {name}  |  {desc}  |  Driver: {drv}")
+                # The switch device reports its driver as "Alpaca Switch
+                # Simulator", which reads like fake hardware. It is not: the
+                # firmware implements that one channel as the dew heater, and
+                # getswitchname says so. Show the channel name so the row is
+                # not mistaken for a stub.
+                extra = ""
+                if device == "switch":
+                    try:
+                        ch = requests.get(
+                            f"{base}/switch/0/getswitchname",
+                            params={"Id": 0, "ClientID": 1, "ClientTransactionID": 4},
+                            timeout=5,
+                        ).json().get("Value")
+                        if ch:
+                            extra = f"  ->  channel 0: {ch}"
+                    except Exception:
+                        pass
+                st.text(f"{device.title():15s}  {name}  |  {desc}  |  Driver: {drv}{extra}")
             except requests.exceptions.RequestException:
                 st.text(f"{device.title():15s}  (not reachable)")
