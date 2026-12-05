@@ -1,15 +1,14 @@
 """GoTo/Slew control page with Stellarium integration and catalog search."""
 
-import streamlit as st
-import requests
-import time
-import json
 import logging
 import os
+import time
+
+import requests
+import streamlit as st
 
 from utils.coordinates import format_ra, format_dec, parse_ra, parse_dec
 from catalog.messier import lookup_messier, search_catalog
-from config_loader import load_config
 from views.slew_helpers import (
     ensure_unparked,
     format_slew_error,
@@ -17,9 +16,6 @@ from views.slew_helpers import (
 )
 
 logger = logging.getLogger(__name__)
-
-_config = load_config()
-SEESTAR_ALP_URL = f"http://{_config.seestar_alp_host}:{_config.seestar_alp_port}"
 
 # Seconds to wait for a scope state transition after dispatching a command.
 # Increase if your scope is slow to respond (e.g. on a cold boot).
@@ -46,46 +42,15 @@ def _render_mount_flash() -> None:
         st.success(message)
 
 
-def _seestar_action(method: str, params: dict = None, async_mode: bool = True) -> dict:
-    """Send a JSON-RPC command to the Seestar via seestar_alp's action endpoint.
-
-    Uses method_async by default (fire-and-forget) because the Seestar firmware
-    often doesn't send response IDs back, causing method_sync to timeout after 10s.
-    Set async_mode=False to wait for a response (may timeout).
-    """
-    payload = {"method": method}
-    if params:
-        payload.update(params)
-    action = "method_async" if async_mode else "method_sync"
-    try:
-        resp = requests.put(
-            f"{SEESTAR_ALP_URL}/api/v1/telescope/1/action",
-            data={
-                "Action": action,
-                "Parameters": json.dumps(payload),
-                "ClientID": "1",
-                "ClientTransactionID": "999",
-            },
-            timeout=30,
-        )
-        result = resp.json()
-        if result.get("ErrorNumber", 0) != 0:
-            return {"success": False, "error": result.get("ErrorMessage", "Unknown error")}
-        return {"success": True, "data": result}
-    except requests.exceptions.ConnectionError:
-        return {"success": False, "error": f"seestar_alp not reachable at {SEESTAR_ALP_URL}"}
-    except Exception as e:
-        logger.error(f"seestar_action({method}) failed: {e}")
-        return {"success": False, "error": str(e)}
+def _alp_probe_url(alpaca) -> str:
+    """Bridge root, derived from the client instead of a module-level config."""
+    return alpaca.alp_base_url.rsplit("/api/v1", 1)[0]
 
 
-def _check_alp_reachable() -> bool:
+def _check_alp_reachable(alpaca) -> bool:
     """Probe seestar-alp with a 2-second GET to detect service-down early."""
     try:
-        resp = requests.get(
-            f"{SEESTAR_ALP_URL}/management/v1/description",
-            timeout=2,
-        )
+        resp = requests.get(f"{_alp_probe_url(alpaca)}/management/v1/description", timeout=2)
         return resp.status_code == 200
     except Exception:
         return False
@@ -123,27 +88,34 @@ def _slew_and_report(alpaca, ra_hours: float, dec_degrees: float, target_name: s
         st.error(f"Slew to {target_name} failed: {format_slew_error(resp)}")
 
 
-def _render_slewing_progress(alpaca):
-    """Poll telescope.slewing and show progress indicator."""
-    try:
-        status = alpaca.get_telescope_status()
-        if status.get("slewing"):
-            target = st.session_state.get("slewing_target", "target")
-            st.info(f"Slewing to {target}...")
-            progress = st.empty()
-            progress.progress(50, text="Slewing in progress...")
-            time.sleep(1)
-            st.rerun()
-    except Exception:
-        pass
+def _render_slewing_progress(alpaca, status: dict) -> None:
+    """Show a live slew indicator while the mount reports slewing.
+
+    ALPACA exposes no slew progress percentage, so this reports the target and
+    elapsed time instead of drawing a bar stuck at 50%.
+    """
+    if not status.get("slewing"):
+        st.session_state.pop("slew_started", None)
+        return
+
+    target = st.session_state.get("slewing_target", "target")
+    started = st.session_state.setdefault("slew_started", time.time())
+    elapsed = int(time.time() - started)
+    st.info(f"\u27a1\ufe0f Slewing to **{target}** — {elapsed}s elapsed")
+    # Only this line refreshes the elapsed counter, and only while slewing.
+    if elapsed < 300:
+        time.sleep(1)
+        st.rerun()
+    else:
+        st.warning("Slew has run over 5 minutes — check the mount.")
+        st.session_state.pop("slew_started", None)
 
 
-def _render_current_position(alpaca):
-    """Display current telescope position."""
+def _render_current_position(alpaca, status: dict) -> None:
+    """Display current telescope position from one shared status read."""
     st.subheader("Current Position")
     try:
-        status = alpaca.get_telescope_status()
-        if status["ra"] is not None:
+        if status and status.get("ra") is not None:
             col_ra, col_dec, col_track, col_status = st.columns(4)
             with col_ra:
                 st.metric(
@@ -179,7 +151,7 @@ def _render_current_position(alpaca):
         st.error(f"Could not read position: {e}")
 
 
-def _render_manual_input(alpaca):
+def _render_manual_input(alpaca, disabled: bool = False):
     """Manual RA/Dec input with Slew button."""
     st.subheader("Manual Coordinates")
     col_ra, col_dec, col_btn = st.columns([2, 2, 1])
@@ -200,7 +172,13 @@ def _render_manual_input(alpaca):
     with col_btn:
         st.write("")  # spacing
         st.write("")
-        slew_manual = st.button("Slew", type="primary", key="slew_manual", use_container_width=True)
+        slew_manual = st.button(
+            "Slew",
+            type="primary",
+            key="slew_manual",
+            use_container_width=True,
+            disabled=disabled,
+        )
 
     if slew_manual and ra_text and dec_text:
         try:
@@ -216,7 +194,7 @@ def _render_manual_input(alpaca):
             st.error("Invalid coordinate format. Use HH:MM:SS or decimal.")
 
 
-def _render_stellarium_panel(alpaca, stellarium):
+def _render_stellarium_panel(alpaca, stellarium, disabled: bool = False):
     """Stellarium selected-object panel with Slew button."""
     st.subheader("Stellarium")
     if not stellarium.is_available():
@@ -243,7 +221,13 @@ def _render_stellarium_panel(alpaca, stellarium):
         st.markdown(f"Dec: {format_dec(obj.dec_j2000_degrees)}")
     with col_btn:
         if obj.above_horizon:
-            if st.button("Slew", type="primary", key="slew_stellarium", use_container_width=True):
+            if st.button(
+                "Slew",
+                type="primary",
+                key="slew_stellarium",
+                use_container_width=True,
+                disabled=disabled,
+            ):
                 _slew_and_report(alpaca, obj.ra_j2000_hours, obj.dec_j2000_degrees, obj.name)
         else:
             st.button(
@@ -255,7 +239,7 @@ def _render_stellarium_panel(alpaca, stellarium):
             st.caption(f"Alt: {obj.altitude:.1f}")
 
 
-def _render_object_search(alpaca, stellarium):
+def _render_object_search(alpaca, stellarium, disabled: bool = False):
     """Named object search - Messier catalog first, then Stellarium fallback."""
     st.subheader("Object Search")
     st.caption(
@@ -288,7 +272,12 @@ def _render_object_search(alpaca, stellarium):
                 f"RA: {format_ra(messier_obj['ra_hours'])} | "
                 f"Dec: {format_dec(messier_obj['dec_degrees'])}"
             )
-            if st.button(f"Slew to {messier_obj['id']}", type="primary", key="slew_search_exact"):
+            if st.button(
+                        f"Slew to {messier_obj['id']}",
+                        type="primary",
+                        key="slew_search_exact",
+                        disabled=disabled,
+                    ):
                 _slew_and_report(
                     alpaca,
                     messier_obj["ra_hours"],
@@ -311,7 +300,7 @@ def _render_object_search(alpaca, stellarium):
                         f"Dec {format_dec(obj['dec_degrees'])}"
                     )
                 with col_slew:
-                    if st.button("Slew", key=f"slew_cat_{obj['id']}"):
+                    if st.button("Slew", key=f"slew_cat_{obj['id']}", disabled=disabled):
                         _slew_and_report(
                             alpaca,
                             obj["ra_hours"],
@@ -332,7 +321,10 @@ def _render_object_search(alpaca, stellarium):
                 )
                 if stel_obj.above_horizon:
                     if st.button(
-                        f"Slew to {stel_obj.name}", type="primary", key="slew_search_stel"
+                        f"Slew to {stel_obj.name}",
+                        type="primary",
+                        key="slew_search_stel",
+                        disabled=disabled,
                     ):
                         _slew_and_report(
                             alpaca,
@@ -347,7 +339,7 @@ def _render_object_search(alpaca, stellarium):
         st.warning(f"No object found matching '{query}'")
 
 
-def _render_quick_targets(alpaca):
+def _render_quick_targets(alpaca, disabled: bool = False):
     """Quick-access buttons for popular deep sky objects."""
     st.subheader("Quick Targets")
     st.caption("Popular deep sky objects from the Messier catalog. Click to slew directly.")
@@ -359,7 +351,12 @@ def _render_quick_targets(alpaca):
                 break
             mid, name = QUICK_TARGETS[idx]
             with col:
-                if st.button(f"{mid}\n{name}", key=f"quick_{mid}", use_container_width=True):
+                if st.button(
+                    f"{mid}\n{name}",
+                    key=f"quick_{mid}",
+                    use_container_width=True,
+                    disabled=disabled,
+                ):
                     obj = lookup_messier(mid)
                     if obj:
                         _slew_and_report(
@@ -367,7 +364,7 @@ def _render_quick_targets(alpaca):
                         )
 
 
-def _render_mount_controls(alpaca):
+def _render_mount_controls(alpaca, status: dict, disabled: bool = False) -> None:
     """Unpark, Park, Find Home, and Tracking controls."""
     st.subheader("Mount Controls")
     st.caption(
@@ -381,6 +378,7 @@ def _render_mount_controls(alpaca):
             "Unpark (Open)",
             type="primary",
             use_container_width=True,
+            disabled=disabled,
             help="Clear the parked state so the mount can slew. The arm "
             "physically deploys as part of the next slew — no separate "
             "open command is needed on firmware 7.34+.",
@@ -406,6 +404,7 @@ def _render_mount_controls(alpaca):
         if st.button(
             "Park (Close)",
             use_container_width=True,
+            disabled=disabled,
             help="Stow the telescope to its safe park position via standard "
             "ALPACA Park. Always park before powering off.",
         ):
@@ -430,6 +429,7 @@ def _render_mount_controls(alpaca):
         if st.button(
             "Find Home",
             use_container_width=True,
+            disabled=disabled,
             help="Slew to the home reference position. Useful for re-calibrating "
             "the mount's coordinate system.",
         ):
@@ -448,15 +448,12 @@ def _render_mount_controls(alpaca):
             else:
                 st.error(f"Find Home failed: {resp.error_message}")
     with col_track:
-        try:
-            status = alpaca.get_telescope_status()
-            tracking = status.get("tracking", False)
-        except Exception:
-            tracking = False
+        tracking = bool(status.get("tracking")) if status else False
         label = "Tracking OFF" if tracking else "Tracking ON"
         if st.button(
             label,
             use_container_width=True,
+            disabled=disabled,
             help="Toggle sidereal tracking on/off. Tracking compensates "
             "for Earth's rotation to keep objects centered.",
         ):
@@ -470,27 +467,62 @@ def _render_mount_controls(alpaca):
 
 def render_goto(alpaca, stellarium):
     """Render the GoTo/Slew control page."""
-    st.header("\u2b50 GoTo / Slew Control")
+    from views.theme import render_page_header
 
-    _render_current_position(alpaca)
-    _render_slewing_progress(alpaca)
+    render_page_header("\u2b50 GoTo / Slew", "Point the mount, then start imaging from Imaging.")
+
+    # get_telescope_status() is ~10 ALPACA round trips. This page used to call
+    # it three times per render — position, slew progress and the tracking
+    # toggle each fetched their own copy — so one page load cost 30 requests.
+    try:
+        status = alpaca.get_telescope_status()
+    except Exception as e:
+        logger.error(f"GoTo status read failed: {e}")
+        status = {}
+
+    scope_ready = bool(alpaca.connected_devices.get("telescope"))
+    if not scope_ready:
+        _render_offline_gate(alpaca)
+
+    _render_current_position(alpaca, status)
+    _render_slewing_progress(alpaca, status)
 
     st.divider()
 
     col_left, col_right = st.columns(2)
     with col_left:
-        _render_manual_input(alpaca)
+        _render_manual_input(alpaca, disabled=not scope_ready)
     with col_right:
-        _render_stellarium_panel(alpaca, stellarium)
+        _render_stellarium_panel(alpaca, stellarium, disabled=not scope_ready)
 
     st.divider()
 
-    _render_object_search(alpaca, stellarium)
+    _render_object_search(alpaca, stellarium, disabled=not scope_ready)
 
     st.divider()
 
-    _render_quick_targets(alpaca)
+    _render_quick_targets(alpaca, disabled=not scope_ready)
 
     st.divider()
 
-    _render_mount_controls(alpaca)
+    _render_mount_controls(alpaca, status, disabled=not scope_ready)
+
+
+def _render_offline_gate(alpaca) -> None:
+    """Say up front that slewing cannot work, instead of failing on click."""
+    bridge_up = _check_alp_reachable(alpaca)
+    if bridge_up:
+        st.error(
+            f"\U0001f50c The seestar_alp bridge is up, but the scope is not "
+            f"responding to ALPACA at `{alpaca.host}:{alpaca.port}`. Slew and "
+            "mount commands will fail. Check the S50 is powered and that "
+            "ALPACA is enabled in the Seestar app."
+        )
+    else:
+        st.error(
+            f"\U0001f50c The seestar_alp bridge is not reachable at "
+            f"`{_alp_probe_url(alpaca)}`, and the scope is not responding at "
+            f"`{alpaca.host}:{alpaca.port}`. Nothing on this page can execute "
+            "until one of them comes back. Start the stack with "
+            "`docker compose up -d`."
+        )

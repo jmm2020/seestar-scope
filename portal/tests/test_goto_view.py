@@ -7,34 +7,50 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import requests
-from views.goto import _check_alp_reachable, _render_mount_controls, _MOUNT_FLASH_KEY
+from views.goto import (
+    _alp_probe_url,
+    _check_alp_reachable,
+    _render_mount_controls,
+    _MOUNT_FLASH_KEY,
+)
 from views.slew_helpers import poll_state_transition as _poll_state_transition
+
+
+def _alpaca_mock():
+    """Minimal stand-in exposing only what the bridge probe needs."""
+    a = MagicMock()
+    a.alp_base_url = "http://seestar-alp:5555/api/v1"
+    return a
+
+
+def test_alp_probe_url_strips_api_version_path():
+    assert _alp_probe_url(_alpaca_mock()) == "http://seestar-alp:5555"
 
 
 def test_alp_reachable_when_200():
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     with patch("views.goto.requests.get", return_value=mock_resp):
-        assert _check_alp_reachable() is True
+        assert _check_alp_reachable(_alpaca_mock()) is True
 
 
 def test_alp_unreachable_on_connection_error():
     with patch(
         "views.goto.requests.get", side_effect=requests.exceptions.ConnectionError("refused")
     ):
-        assert _check_alp_reachable() is False
+        assert _check_alp_reachable(_alpaca_mock()) is False
 
 
 def test_alp_unreachable_on_timeout():
     with patch("views.goto.requests.get", side_effect=requests.exceptions.Timeout("timed out")):
-        assert _check_alp_reachable() is False
+        assert _check_alp_reachable(_alpaca_mock()) is False
 
 
 def test_alp_unreachable_on_non_200():
     mock_resp = MagicMock()
     mock_resp.status_code = 503
     with patch("views.goto.requests.get", return_value=mock_resp):
-        assert _check_alp_reachable() is False
+        assert _check_alp_reachable(_alpaca_mock()) is False
 
 
 # --- _poll_state_transition tests ---
@@ -112,7 +128,8 @@ def test_unpark_success_flash_survives_rerun():
     """The unpark confirmation is deferred past st.rerun() and renders on the next run."""
     alpaca = MagicMock()
     alpaca.unpark.return_value.success = True
-    alpaca.get_telescope_status.return_value = {"tracking": False}
+    # Status now comes from render_goto's single read, not a per-panel fetch.
+    status = {"tracking": False, "at_park": True, "at_home": False}
 
     st = _mount_st_mock()
 
@@ -121,7 +138,7 @@ def test_unpark_success_flash_survives_rerun():
     ):
         # Phase 1 (click): Unpark pressed, other three buttons not pressed.
         st.button.side_effect = [True, False, False, False]
-        _render_mount_controls(alpaca)
+        _render_mount_controls(alpaca, status)
 
         st.success.assert_not_called()
         assert st.session_state[_MOUNT_FLASH_KEY] == "Scope unparked — ready to slew."
@@ -131,7 +148,7 @@ def test_unpark_success_flash_survives_rerun():
         st.success.reset_mock()
         st.rerun.reset_mock()
         st.button.side_effect = [False, False, False, False]
-        _render_mount_controls(alpaca)
+        _render_mount_controls(alpaca, status)
 
         st.success.assert_called_once_with("Scope unparked — ready to slew.")
         assert _MOUNT_FLASH_KEY not in st.session_state
