@@ -4,31 +4,30 @@ Displays image gallery from FastAPI backend (seestar-portal-backend:8503).
 Shows thumbnails, metadata, filtering controls, and processing status.
 """
 
-import os
+import logging
 import urllib.parse
-import streamlit as st
-import requests
 from datetime import datetime
 from typing import Any
-import logging
+
+import requests
+import streamlit as st
+
+from views.backend_api import BACKEND_URL, backend_down_message, backend_health, get_json
+from views.theme import render_page_header
 
 logger = logging.getLogger(__name__)
-
-# Backend API base URL
-BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
 
 
 def render_gallery():
     """Main gallery view rendering function."""
-    st.title("📸 Image Gallery")
-    st.markdown("Browse captured images with metadata, filters, and processing status")
+    render_page_header(
+        "\U0001f5bc\ufe0f Image Gallery",
+        "Captured frames with metadata, filters, and processing status.",
+    )
 
     # Check backend connectivity
-    if not check_backend_health():
-        st.error(
-            f"⚠️ Backend API is not reachable at {BACKEND_URL}. Start the FastAPI backend first."
-        )
-        st.code("cd backend && uvicorn main:app --host 0.0.0.0 --port 8503", language="bash")
+    if not backend_health():
+        st.error(backend_down_message())
         return
 
     pp_healthy = check_postprocessing_health()
@@ -63,15 +62,6 @@ def render_gallery():
     render_image_grid(local_images, onboard_items=onboard_items, pp_healthy=pp_healthy)
 
 
-def check_backend_health() -> bool:
-    """Check if FastAPI backend is reachable."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/health", timeout=2)
-        return response.status_code == 200
-    except Exception:
-        return False
-
-
 def check_postprocessing_health() -> bool:
     """Check if the postprocessing endpoint is reachable and healthy."""
     try:
@@ -89,40 +79,35 @@ def check_postprocessing_health() -> bool:
 
 def render_gallery_stats(onboard_count: int = 0):
     """Display gallery statistics summary."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/api/gallery/stats", timeout=5)
-        if response.status_code == 200:
-            stats = response.json()
-
-            col1, col2, col3, col4, col5 = st.columns(5)
-
-            with col1:
-                st.metric("Total Images", stats["total_images"])
-
-            with col2:
-                st.metric("Sessions", stats["total_sessions"])
-
-            with col3:
-                st.metric("Processed", stats["processed_count"])
-
-            with col4:
-                hours = stats["total_exposure_hours"]
-                st.metric("Total Exposure", f"{hours:.1f}h")
-
-            with col5:
-                st.metric("Scope Onboard", onboard_count)
-
-            # Target breakdown
-            if stats.get("targets"):
-                st.markdown("**Targets:**")
-                target_cols = st.columns(min(len(stats["targets"]), 5))
-                for idx, (target, count) in enumerate(list(stats["targets"].items())[:5]):
-                    with target_cols[idx]:
-                        st.caption(f"{target}: {count}")
-
-    except Exception as e:
-        logger.error("Failed to fetch gallery stats: %s", e, exc_info=True)
+    stats = get_json("/api/gallery/stats", timeout=5)
+    if not stats:
         st.warning("Could not load gallery statistics")
+        return
+
+    col1, col2, col3, col4, col5 = st.columns(5)
+
+    # .get() rather than subscripting: a backend that adds or renames one field
+    # used to blank the entire stats row.
+    with col1:
+        st.metric("Total Images", stats.get("total_images", 0))
+    with col2:
+        st.metric("Sessions", stats.get("total_sessions", 0))
+    with col3:
+        st.metric("Processed", stats.get("processed_count", 0))
+    with col4:
+        hours = stats.get("total_exposure_hours") or 0
+        st.metric("Total Exposure", f"{float(hours):.1f}h")
+    with col5:
+        st.metric("Scope Onboard", onboard_count)
+
+    targets = stats.get("targets") or {}
+    if targets:
+        st.markdown("**Targets:**")
+        shown = list(targets.items())[:5]
+        target_cols = st.columns(len(shown))
+        for col, (target, count) in zip(target_cols, shown):
+            with col:
+                st.caption(f"{target}: {count}")
 
 
 def render_filter_controls() -> dict[str, Any]:
@@ -243,13 +228,12 @@ def render_onboard_card(item: dict[str, Any]):
             path_part = urllib.parse.urlparse(item["thumb_url"]).path.lstrip("/")
             encoded = urllib.parse.quote(path_part, safe="/")
             thumb_proxy = f"{BACKEND_URL}/api/gallery/onboard/thumbnail?path={encoded}"
-            try:
-                resp = requests.get(thumb_proxy, timeout=10)
-                resp.raise_for_status()
-                st.image(resp.content, use_container_width=True)
-            except Exception as exc:
-                logger.warning("render_onboard_card: thumbnail load failed: %s", exc, exc_info=True)
-                st.error("Failed to load thumbnail")
+            # Give the browser the URL. This used to requests.get() every
+            # thumbnail with a 10s timeout during render, so a gallery of 20
+            # onboard frames serialised up to 200 seconds of waiting before the
+            # page appeared. st.image() with a URL lets the browser fetch them
+            # in parallel and shows them as they arrive.
+            st.image(thumb_proxy, use_container_width=True)
         st.markdown(f"**{item.get('name', '(unnamed)')}**")
         st.caption("📷 Scope onboard")
 

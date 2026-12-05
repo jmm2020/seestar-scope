@@ -5,7 +5,6 @@ Shows solved RA/Dec, field rotation, pixel scale, and offset from expected posit
 """
 
 import logging
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -15,10 +14,10 @@ import streamlit as st
 
 from views.theme import render_page_header
 
+from views.backend_api import BACKEND_URL, backend_down_message, backend_health
+
 logger = logging.getLogger(__name__)
 
-# Backend API base URL
-BACKEND_URL = os.environ.get("BACKEND_URL", "http://seestar-portal-backend:8503")
 
 
 def render_platesolve(alpaca=None):
@@ -29,11 +28,8 @@ def render_platesolve(alpaca=None):
     )
 
     # Check backend connectivity
-    if not check_backend_health():
-        st.error(
-            f"\u26a0\ufe0f Backend API is not reachable at {BACKEND_URL}. "
-            "Start it with `docker compose up -d seestar-portal-backend`."
-        )
+    if not backend_health():
+        st.error(backend_down_message())
         return
 
     col1, col2 = st.columns(2)
@@ -72,13 +68,7 @@ def list_solvable_files(limit: int = 40) -> list[str]:
     return found
 
 
-def check_backend_health() -> bool:
-    """Check if FastAPI backend is reachable."""
-    try:
-        response = requests.get(f"{BACKEND_URL}/health", timeout=2)
-        return response.status_code == 200
-    except Exception:
-        return False
+
 
 
 def render_solve_controls(alpaca=None):
