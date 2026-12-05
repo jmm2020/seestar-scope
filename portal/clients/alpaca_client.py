@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from .seestar_observer import SeestarObserverClient, SeestarObserverError
+from .seestar_observer import SeestarObserverClient
 
 logger = logging.getLogger(__name__)
 
@@ -387,12 +387,26 @@ class AlpacaClient:
                     f"{type(value).__name__!r}: {repr(value)[:100]}"
                 )
                 return None
-            # seestar_alp wraps responses as {"1": {"result": ...}} — unwrap
-            inner = value.get("1")
-            if inner is None:
-                inner = value.get(1)
+            # seestar_alp wraps per-device replies as {"<device_number>": {"result": ...}}.
+            # This used to look up a hardcoded "1", written back when the portal
+            # addressed telescope/1; everything moved to device 0, so the lookup
+            # never matched and callers received the raw wrapper as if it were
+            # the payload. Unwrap whatever single key the bridge used.
+            inner = value.get("1", value.get(1))
+            if inner is None and len(value) == 1:
+                inner = next(iter(value.values()))
             if isinstance(inner, dict) and "result" in inner:
-                return inner["result"]
+                result = inner["result"]
+                # The bridge answers ErrorNumber 0 even when the scope never
+                # replied; the failure is only visible as an "Error: ..." string
+                # inside result. Treat it as a failed read, not as data.
+                if isinstance(result, str) and result.startswith("Error:"):
+                    logger.warning(
+                        f"seestar_action({method}) failed inside a successful "
+                        f"envelope: {result[:120]}"
+                    )
+                    return None
+                return result
             return value
         except requests.exceptions.Timeout as e:
             logger.warning(f"seestar_action({method}) timed out after {effective_timeout}s: {e}")
@@ -513,6 +527,10 @@ class AlpacaClient:
         """
         try:
             return self.observer.get_view_state()
-        except SeestarObserverError as exc:
+        except Exception as exc:
+            # Not just SeestarObserverError: the guest channel is a raw TCP
+            # socket, so socket.timeout / ConnectionResetError / struct errors
+            # escape as unrelated types. Catching only the one class let them
+            # propagate out of get_view_state() and into the page render.
             logger.warning(f"observer get_view_state failed, falling back to bridge: {exc}")
             return self.seestar_action("get_view_state")

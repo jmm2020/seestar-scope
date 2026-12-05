@@ -541,3 +541,66 @@ def test_img_stream_url_uses_device_zero_not_one():
     """Legacy img_stream_url must also use /0/vid (not /1/vid which 500s)."""
     client = AlpacaClient(alp_host="seestar-alp", img_port=7556)
     assert client.img_stream_url == "http://seestar-alp:7556/0/vid"
+
+def test_seestar_action_unwraps_device_keyed_response():
+    """seestar_alp keys the reply by DEVICE NUMBER, not always "1".
+
+    The portal addressed telescope/1 when this unwrap was written; everything
+    uses device 0 now, so the lookup for "1" silently missed and callers got the
+    raw {"0": {...}} wrapper back as if it were the payload. get_view_state()
+    returned a dict with no "View" key, and the Dashboard rendered that as
+    "Idle - no active session" instead of "unavailable".
+    """
+    client = AlpacaClient()
+    with patch.object(client.session, "put") as mock_put:
+        mock_put.return_value = _mock_action_response(
+            {"0": {"method": "get_view_state", "result": {"View": {"state": "working"}}}}
+        )
+        result = client.seestar_action("get_view_state")
+    assert result == {"View": {"state": "working"}}
+
+
+def test_seestar_action_returns_none_on_error_inside_success_envelope():
+    """The bridge answers ErrorNumber 0 even when the scope never replied.
+
+    Observed live against firmware ALPACA 1.3.4 with the native :4700 channel
+    unresponsive: Value == {"0": {"result": "Error: Exceeded allotted wait time
+    for result"}}. Treated as data, callers saw a truthy payload for a command
+    that failed.
+    """
+    client = AlpacaClient()
+    with patch.object(client.session, "put") as mock_put:
+        mock_put.return_value = _mock_action_response(
+            {
+                "0": {
+                    "method": "get_device_state",
+                    "result": "Error: Exceeded allotted wait time for result",
+                }
+            }
+        )
+        assert client.seestar_action("get_device_state") is None
+
+
+def test_get_view_state_falls_back_on_any_observer_failure():
+    """Regression for the Dashboard's false "Idle" reading.
+
+    The guest channel is a raw TCP socket, so a non-SeestarObserverError used to
+    escape get_view_state() entirely. With the observer and the bridge both
+    down, the caller must get None so the page says "unavailable" instead of
+    rendering an empty dict as "Idle - no active session".
+    """
+    client = AlpacaClient()
+    with patch.object(client.session, "put") as mock_put:
+        mock_put.return_value = _mock_action_response(
+            {
+                "0": {
+                    "method": "get_view_state",
+                    "result": "Error: Exceeded allotted wait time for result",
+                }
+            }
+        )
+        with patch(
+            "clients.alpaca_client.SeestarObserverClient.get_view_state",
+            side_effect=TimeoutError("guest channel dead"),
+        ):
+            assert client.get_view_state() is None

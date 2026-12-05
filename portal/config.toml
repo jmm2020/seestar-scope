@@ -5,7 +5,7 @@ title = "SeestarScope - Seestar S50 Control"
 # Primary control path — ZWO firmware's native ASCOM Alpaca server.
 # Confirmed working on firmware 7.34 / Alpaca v1.2.0-3 (2026-01-13).
 # Park/Unpark/Slew/Tracking/Camera/Focuser/FilterWheel/Switch all native here.
-ip_address = "192.168.1.136"
+ip_address = "192.168.1.137"
 alpaca_port = 32323
 auto_connect = true
 

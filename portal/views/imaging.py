@@ -276,7 +276,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
                         st.warning("Stack started — gain update failed; using prior scope gain.")
                     if lp_filter != lp_on:
                         alpaca.observer.set_stack_lp_filter(lp_filter)
-                except SeestarObserverError as exc:
+                except (SeestarObserverError, OSError, ValueError) as exc:
                     st.error(f"Start Stack failed: {exc}")
                     st.rerun()
             # Auto-create session when stacking starts
@@ -304,7 +304,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
             with st.spinner("Stopping..."):
                 try:
                     alpaca.observer.stop_stack()
-                except SeestarObserverError as exc:
+                except (SeestarObserverError, OSError, ValueError) as exc:
                     st.error(f"Stop Stack failed: {exc}")
                     st.rerun()
                 else:
@@ -339,7 +339,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
                     alpaca.observer.start_stack(restart=True, gain=gain)
                     if lp_filter != lp_on:
                         alpaca.observer.set_stack_lp_filter(lp_filter)
-                except SeestarObserverError as exc:
+                except (SeestarObserverError, OSError, ValueError) as exc:
                     st.error(f"Restart Stack failed: {exc}")
                     st.rerun()
             st.rerun()
@@ -354,7 +354,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
             try:
                 alpaca.observer.set_stack_gain(gain)
                 st.success(f"Gain set to {gain}")
-            except SeestarObserverError as exc:
+            except (SeestarObserverError, OSError, ValueError) as exc:
                 st.error(f"Apply Gain failed: {exc}")
 
     # Reject & Restart — discard contaminated sub-stack and start fresh
@@ -377,7 +377,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
                         if lp_filter != lp_on:
                             alpaca.observer.set_stack_lp_filter(lp_filter)
                         st.success("Stack restarted — accumulating fresh frames from this point.")
-                    except SeestarObserverError as exc:
+                    except (SeestarObserverError, OSError, ValueError) as exc:
                         st.error(f"Reject & Restart failed: {exc}")
                 st.rerun()
         with col_rej_help:
