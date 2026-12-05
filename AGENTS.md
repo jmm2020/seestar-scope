@@ -148,6 +148,26 @@ workstation or in the containers. `seestar_alp` can take one at runtime —
 | MJPEG live video | `:7556/0/vid` | **black placeholder** — needs `iscope_start_view`, which needs `:4700`. UI auto-falls back to ALPACA snapshots |
 | Onboard gallery | guest `:4701` | **broken** on this firmware (worked on 7.34) |
 
+## Device inventory (read live from the scope, 2026-12-05)
+
+`GET /api/v1/<device>/0/{name,driverversion}` on `:32323`:
+
+| Device | Name reported | Driver | Real? |
+|---|---|---|---|
+| telescope | `Seestar s50.jmm2020ai.com Telescope` | 1.3.4 | yes |
+| camera | `Seestar s50.jmm2020ai.com Telephoto Camera` | 1.3.4 | yes |
+| focuser | `Seestar s50.jmm2020ai.com Telephoto Focuser` | 1.3.4 | yes |
+| filterwheel | `Seestar s50.jmm2020ai.com Filter Wheel` | 1.3.4 | yes, `['Dark','IR','LP']` |
+| switch | `Alpaca Switch Simulator` / "ASCOM SwitchV2 Simulator Driver" | **0.4** | **yes — this IS the dew heater** |
+
+**Do not dismiss the switch as a stub.** Its driver string reads like a simulator,
+which is alarming, but `maxswitch = 1` and `getswitchname(Id=0)` returns
+**"Dew heater"** — ALPACA models accessory outputs as switch channels, and the
+firmware implements exactly one, wired to the dew heater. `AlpacaClient.set_dew_heater()`
+targets `switch/0/setswitchvalue Id=0`, which is correct. Verified end-to-end:
+read `False` → set `True` → readback `True` → restored `False`. Settings ->
+Fetch Device Info now prints the channel name so the row explains itself.
+
 ## Operational Notes
 
 - Source **and** running stack: `/media/jmm2020/AIDrive1/code/seestar-scope/`
