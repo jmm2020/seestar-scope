@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
@@ -276,11 +277,12 @@ def _render_sequence_list():
 
 
 def _render_run_controls(alpaca):
-    """Run, stop, and progress display for sequence execution."""
+    """Run, stop, save, load and progress display for sequence execution."""
     targets = st.session_state.sequence_targets
-    if not targets:
-        return
-
+    # Returning early on an empty list used to hide all four buttons together —
+    # including "Load Sequence", which is precisely what you need when the list
+    # is empty. The only way to load a saved plan was to add a throwaway target
+    # first. Only Run/Stop genuinely require targets.
     st.divider()
 
     col_run, col_stop, col_save, col_load = st.columns(4)
@@ -329,6 +331,7 @@ def _render_run_controls(alpaca):
         if st.button(
             "Save Sequence",
             use_container_width=True,
+            disabled=not targets,
             key="seq_save",
             help="Save the current target list to a JSON file for reuse in future sessions.",
         ):
@@ -496,15 +499,29 @@ def _execute_sequence_step(alpaca):
             st.rerun()
 
 
+REQUIRED_TARGET_KEYS = ("name", "ra", "dec", "exposure", "gain", "filter", "frames")
+
+
 def _save_sequence(targets):
     """Save sequence to a JSON file."""
     path = Path("sessions")
     path.mkdir(parents=True, exist_ok=True)
-    from datetime import datetime
 
-    filename = path / f"sequence_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(filename, "w") as f:
-        json.dump(targets, f, indent=2)
+    # Timestamps are second-resolution, so saving twice within one second used to
+    # overwrite the first file with no warning and no error.
+    stem = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = path / f"sequence_{stem}.json"
+    suffix = 1
+    while filename.exists():
+        filename = path / f"sequence_{stem}_{suffix}.json"
+        suffix += 1
+
+    try:
+        with open(filename, "w") as f:
+            json.dump(targets, f, indent=2)
+    except OSError as exc:
+        st.error(f"Could not write {filename}: {exc}")
+        return
     st.success(f"Saved: {filename}")
 
 
@@ -521,8 +538,52 @@ def _render_load_dialog():
     selected = st.selectbox("Select sequence file", [f.name for f in files], key="seq_load_file")
     if st.button("Load Selected", key="seq_do_load"):
         filepath = path / selected
-        with open(filepath) as f:
-            st.session_state.sequence_targets = json.load(f)
+        # These files live in a shared docker volume and can be hand-edited or
+        # left truncated, so every step is guarded: unreadable, not-JSON, and
+        # JSON that parses into the wrong shape. An unvalidated list used to be
+        # assigned straight to sequence_targets and then crash the target panel
+        # on its first t["frames"] lookup.
+        try:
+            raw = json.loads(filepath.read_text())
+        except FileNotFoundError:
+            st.error(f"{selected} vanished before it could be read.")
+            return
+        except OSError as exc:
+            st.error(f"Could not read {selected}: {exc}")
+            return
+        except json.JSONDecodeError as exc:
+            st.error(f"{selected} is not valid JSON (line {exc.lineno}, column {exc.colno}).")
+            return
+
+        if not isinstance(raw, list) or not raw:
+            st.error(f"{selected} does not contain a non-empty list of targets.")
+            return
+        bad = [
+            i for i, t in enumerate(raw)
+            if not isinstance(t, dict) or any(k not in t for k in REQUIRED_TARGET_KEYS)
+        ]
+        if bad:
+            st.error(
+                f"{selected} has malformed entries at position(s) "
+                f"{', '.join(str(i + 1) for i in bad[:5])} — expected keys "
+                f"{', '.join(REQUIRED_TARGET_KEYS)}."
+            )
+            return
+
+        # filter_idx drives set_filter(), but it is just the position of
+        # filter in FILTER_OPTIONS. Older or hand-written files may carry the
+        # name only; deriving it here beats a KeyError mid-sequence, which
+        # would abort the run after the mount has already slewed.
+        for t in raw:
+            if "filter_idx" not in t:
+                name = (t.get("filter") or "").strip()
+                if name in FILTER_OPTIONS:
+                    t["filter_idx"] = FILTER_OPTIONS.index(name)
+                else:
+                    t["filter_idx"] = 0
+                    t["filter"] = FILTER_OPTIONS[0]
+
+        st.session_state.sequence_targets = raw
         st.session_state["show_load_dialog"] = False
         st.rerun()
 
