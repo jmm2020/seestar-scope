@@ -18,10 +18,11 @@ Browser
 │  portal backend  :8503  (FastAPI)           │
 │  REST + WebSocket — status, stacking, jobs  │
 └──────────────────┬──────────────────────────┘
-                   │ ASCOM ALPACA REST (native, firmware 7.34+)
+                   │ ASCOM ALPACA REST (native) + seestar_alp bridge
                    ▼
              Seestar S50
-          192.168.0.132:32323
+      :32323  (address is DHCP and has changed three times —
+               portal/clients/discovery.py finds it automatically)
 ```
 
 | Service | Port | Notes |
@@ -79,7 +80,35 @@ streamlit run app.py --server.port 8502
 > bypass the Streamlit auth gate (dev only — never in production). `streamlit run`
 > does not read `.env`, so set the variable in the shell, not in a file.
 
-## Quick Start — Jetson Deploy
+## Quick Start — local (workstation)
+
+The stack runs with plain docker compose on the workstation:
+
+```bash
+cp .env.example .env          # then set SEESTAR_IP to your S50's address
+docker compose up -d
+# UI       http://localhost:8502
+# backend  http://localhost:8503
+```
+
+For development, use the override so edits reach the browser without a rebuild
+(`server.runOnSave`) and you get a lint/test container:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile dev up -d
+docker exec seestar-portal-dev sh -c "cd /app && ruff check . && python -m pytest tests -q"
+```
+
+Note the compose `command:` in the dev file **replaces** the image CMD rather
+than appending to it — the flags have to be repeated in full. The dev services
+also set `PYTHONDONTWRITEBYTECODE=1`: containers run as root and root-owned
+`__pycache__` under a bind mount will break the next `docker build`.
+
+## Quick Start — Jetson Deploy (not the current deployment)
+
+As of 2026-12-05 the stack runs on the workstation; the Jetson is not involved.
+The path below is kept for a future ARM cutover. Note `deploy/jetson/setup.sh:96`
+writes `SEESTAR_PORT=11111` instead of `32323` — fix that before using it.
 
 ```bash
 # From the seestar-scope repo root (or run standalone on the Jetson):
@@ -111,7 +140,7 @@ The portal integrates with [Stellarium](https://stellarium.org/) to let you clic
 In the Docker deployment, `localhost` inside the container does **not** reach the Jetson host or your workstation. If Stellarium runs on a different machine, set `STELLARIUM_HOST` in your `.env` file:
 
 ```env
-STELLARIUM_HOST=192.168.0.36   # workstation IP where Stellarium runs
+STELLARIUM_HOST=192.168.1.150  # workstation IP where Stellarium runs
 STELLARIUM_PORT=8090
 ```
 
