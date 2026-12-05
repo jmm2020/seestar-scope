@@ -89,9 +89,51 @@ stellarium = st.session_state.stellarium
 
 # --- Auto-connect on first load ---
 
+
+def _recover_by_discovery(cfg, alp):
+    """The configured address is silent — look for the scope on the LAN.
+
+    The S50 takes a DHCP lease and has changed address more than once, while
+    SEESTAR_IP (.env), portal/config.toml and alp-config/config.toml each pin it
+    separately. Scanning is how the app copes without all three being edited.
+    """
+    from clients.discovery import find_seestar
+
+    with st.spinner("\U0001f50d No scope at " f"`{alp.host}:{alp.port}` — sweeping the LAN..."):
+        found = find_seestar(known_ip=alp.host)
+
+    if not found:
+        return False
+    cfg.set_discovered_ip(found.ip)
+    found.configured_ip = alp.host
+    # Rebuild the client against the address that actually answered.
+    st.session_state.alpaca = AlpacaClient(
+        host=found.ip,
+        port=found.port,
+        alp_host=cfg.seestar_alp_host,
+        alp_port=cfg.seestar_alp_port,
+        img_port=cfg.seestar_img_port,
+    )
+    st.session_state["discovered_scope"] = found
+    logger.warning(
+        "Scope found at %s but config says %s — update .env, portal/config.toml "
+        "and alp-config/config.toml, or set SEESTAR_SUBNET",
+        found.ip,
+        alp.host,
+    )
+    return True
+
+
 if not st.session_state.connected and config.auto_connect:
     with st.spinner("\U0001f52d Connecting to Seestar S50..."):
         results = alpaca.connect_all()
+        if (
+            not any(results.values())
+            and config.scope_autodiscover
+            and _recover_by_discovery(config, alpaca)
+        ):
+            alpaca = st.session_state.alpaca
+            results = alpaca.connect_all()
         success_count = sum(1 for v in results.values() if v)
         # "connected" means at least one device answered — not "we tried".
         st.session_state.connected = success_count > 0
@@ -103,12 +145,30 @@ if not st.session_state.connected and config.auto_connect:
         else:
             logger.warning("No ALPACA devices reachable at %s", config.seestar_ip)
 
+if "alpaca" in st.session_state and st.session_state.alpaca is not alpaca:
+    alpaca = st.session_state.alpaca
+
 # --- Sidebar ---
 
 with st.sidebar:
     render_sidebar_brand()
 
     st.divider()
+
+    # If we are talking to a discovered address that differs from config, say
+    # so loudly. Silently papering over a stale IP would hide it until the next
+    # subnet change, when there is nothing left to discover from.
+    _found = st.session_state.get("discovered_scope")
+    if _found is not None:
+        with st.sidebar:
+            st.warning(
+                f"\U0001f50d **Scope found at `{_found.ip}`** but "
+                f"`portal/config.toml` says `{_found.configured_ip}`.\n\n"
+                "Update `.env` (SEESTAR_IP), `portal/config.toml` and "
+                "`alp-config/config.toml`, or set a DHCP reservation on the "
+                "router.",
+                icon=None,
+            )
 
     # Connection status with icons
     if not st.session_state.connected:

@@ -3,7 +3,7 @@
 import os
 import toml
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 # Default config path relative to project root
@@ -52,9 +52,51 @@ class Config:
     def site(self) -> dict:
         return self._data.get("site", {})
 
+    def set_discovered_ip(self, ip: str) -> None:
+        """Record an address found by LAN scanning, for this config instance.
+
+        Lives on the object rather than in os.environ: config is held in
+        st.session_state, so each browser session gets its own discovery result
+        instead of mutating process-wide state that every other session shares.
+        """
+        self._discovered_ip = ip
+
+    @property
+    def discovered_ip(self) -> Optional[str]:
+        return getattr(self, "_discovered_ip", None)
+
+    @property
+    def ip_source(self) -> str:
+        """Which layer won for seestar_ip — surfaced on the Settings page."""
+        if getattr(self, "_discovered_ip", None):
+            return "discovered"
+        if os.environ.get("SEESTAR_IP"):
+            return "SEESTAR_IP (.env)"
+        return "portal/config.toml"
+
     @property
     def seestar_ip(self) -> str:
+        # Precedence: a live LAN discovery result (set once per session by
+        # app.py) > SEESTAR_IP from .env > portal/config.toml.
+        #
+        # Discovery exists because the S50's DHCP lease is not stable — it has
+        # moved 192.168.0.132 -> 192.168.1.136 -> 192.168.1.137 — and each move
+        # meant editing three files that all read the address separately. The
+        # scanned address wins so a stale config still produces a working app.
+        discovered = getattr(self, "_discovered_ip", None)
+        if discovered:
+            return discovered
         return os.environ.get("SEESTAR_IP", self.seestar.get("ip_address", "192.168.0.132"))
+
+    @property
+    def scope_autodiscover(self) -> bool:
+        """Whether to sweep the LAN when the configured address is silent."""
+        env = os.environ.get("SEESTAR_AUTODISCOVER", "").strip().lower()
+        if env in ("1", "true", "yes", "on"):
+            return True
+        if env in ("0", "false", "no", "off"):
+            return False
+        return bool(self.seestar.get("autodiscover", True))
 
     @property
     def seestar_port(self) -> int:
