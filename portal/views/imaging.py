@@ -547,18 +547,33 @@ def _render_camera_status(alpaca):
 # --- Single Frame Capture (existing) ---
 
 
-def _render_exposure_controls(alpaca):
+def _render_exposure_controls(alpaca, config=None):
     """Exposure time, gain, and filter controls."""
     st.subheader("Exposure Settings")
     st.caption("Adjust exposure time, sensor gain, and filter.")
 
-    try:
-        cam = alpaca.get_camera_status()
-        hw_gain = cam.get("gain")
-        if hw_gain is not None and "gain_slider" not in st.session_state:
-            st.session_state["gain_slider"] = int(hw_gain)
-    except Exception:
-        pass
+    # Settings -> Imaging Defaults used to be decoration: [imaging]
+    # default_gain and default_exposure_seconds each have a config_loader
+    # property, and neither was referenced outside settings.py. Exposure fell
+    # back to a literal 10.0 and gain fell back to nothing at all, so the
+    # slider sat at its minimum (0) whenever the camera reported no gain.
+    # Hardware remains the first choice when it answers; config is now the
+    # fallback instead of a magic number.
+    cfg_gain = getattr(config, "default_gain", 80) if config is not None else 80
+    cfg_exp = getattr(config, "default_exposure", 10.0) if config is not None else 10.0
+
+    if "gain_slider" not in st.session_state:
+        try:
+            cam = alpaca.get_camera_status()
+            hw_gain = cam.get("gain")
+            st.session_state["gain_slider"] = (
+                int(hw_gain) if hw_gain is not None else int(cfg_gain)
+            )
+        except Exception:
+            st.session_state["gain_slider"] = int(cfg_gain)
+
+    if "img_exposure" not in st.session_state:
+        st.session_state["img_exposure"] = float(cfg_exp)
 
     try:
         filter_names = alpaca.get_filter_names()
@@ -579,7 +594,7 @@ def _render_exposure_controls(alpaca):
             "Exposure (seconds)",
             min_value=0.001,
             max_value=2000.0,
-            value=st.session_state.get("img_exposure", 10.0),
+            value=float(st.session_state.get("img_exposure", 10.0)),
             step=1.0,
             format="%.3f",
             key="exposure_input",
@@ -1211,7 +1226,7 @@ def render_imaging(alpaca, config):
         _render_camera_status(alpaca)
 
     with st.expander("Single Frame Capture", expanded=False):
-        exposure, gain = _render_exposure_controls(alpaca)
+        exposure, gain = _render_exposure_controls(alpaca, config)
         _render_capture_controls(alpaca, exposure)
         _poll_exposure(alpaca)
         _render_preview_and_save(alpaca, config)
