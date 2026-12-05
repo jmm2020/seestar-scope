@@ -118,21 +118,42 @@ def _render_session_detail(session_id: int, client: SessionsClient):
     if col_back.button("Back to list", key="sess_detail_back"):
         st.session_state.pop("selected_session_id", None)
         st.rerun()
-    if col_reopen.button("Re-open Session", key="sess_detail_reopen", type="primary"):
-        st.session_state["slewing_target"] = session.get("target_name")
-        if session.get("target_ra") is not None:
-            st.session_state["reopen_ra"] = session["target_ra"]
-        if session.get("target_dec") is not None:
-            st.session_state["reopen_dec"] = session["target_dec"]
-        st.success(
-            f"Loaded {session.get('target_name')} into session state — "
-            "switch to Imaging or GoTo to use it."
-        )
+    if col_reopen.button("Load target in GoTo", key="sess_detail_reopen", type="primary"):
+        # This button used to write reopen_ra / reopen_dec and claim the target
+        # had been "loaded into session state". Nothing in the codebase ever
+        # read those keys, so GoTo and Imaging ignored them and the message was
+        # simply untrue. It now writes GoTo's own Manual Coordinate widgets by
+        # their widget keys, which Streamlit adopts as their initial value when
+        # that page next renders.
+        ra, dec = session.get("target_ra"), session.get("target_dec")
+        if ra is None or dec is None:
+            st.warning(
+                f"Session {session_id} has no recorded coordinates — open the "
+                "sequence or gallery entry and enter the target manually."
+            )
+        else:
+            from utils.coordinates import format_dec, format_ra
+
+            st.session_state["manual_ra"] = format_ra(ra)
+            st.session_state["manual_dec"] = format_dec(dec)
+            st.session_state["goto_prefill_note"] = (
+                f"From session #{session_id}: {session.get('target_name', 'target')}"
+            )
+            st.success(
+                f"Loaded {session.get('target_name', 'target')} "
+                f"({format_ra(ra)}, {format_dec(dec)}) into GoTo \u2192 "
+                "Manual Coordinates."
+            )
 
 
 def render_sessions():
     """Main entry point — called from app.py routing."""
-    st.header("\U0001f4cb Session History")
+    from views.theme import render_page_header
+
+    render_page_header(
+        "\U0001f4cb Session History",
+        "Past imaging runs recorded by the backend, with per-frame detail.",
+    )
 
     client = SessionsClient()
     selected_id = st.session_state.get("selected_session_id")
