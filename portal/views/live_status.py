@@ -50,7 +50,7 @@ def render_live_status(alpaca):
     from views.theme import render_page_header
 
     render_page_header(
-        "\u2604\ufe0f Live Status",
+        "\U0001f4e1 Live Status",
         "Raw ALPACA device state, straight from the scope. "
         "Turn on auto-refresh for a rolling view.",
     )
