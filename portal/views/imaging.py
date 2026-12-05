@@ -5,6 +5,7 @@ import os
 import time
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 
 import requests
 import streamlit as st
@@ -1029,8 +1030,14 @@ def _register_in_gallery(filepath: str, target_name: str, processed: bool = Fals
     route, so the Gallery page and its stats were permanently empty and the
     Stacking page had no frames to offer.
     """
+    # save_image() returns a path relative to the UI's WORKDIR (/app), e.g.
+    # "captures/M31_20261205.png". Both containers share that WORKDIR and the
+    # same captures volume, so the relative form happens to resolve — but it
+    # silently breaks if either CWD ever differs. Sending an absolute path makes
+    # the contract explicit, and the endpoint checks it exists.
+    absolute = str(Path(filepath).resolve()) if not str(filepath).startswith("/") else str(filepath)
     payload = {
-        "png_path": str(filepath),
+        "png_path": absolute,
         "session_id": str(st.session_state.get("active_session_id") or "manual"),
         "target": target_name,
         "exposure": float(st.session_state.get("img_exposure", 10.0)),
