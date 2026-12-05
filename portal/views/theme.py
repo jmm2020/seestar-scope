@@ -429,6 +429,16 @@ def render_connection_status(alpaca, stellarium):
         unsafe_allow_html=True,
     )
 
+def render_page_header(title: str, subtitle: str | None = None) -> None:
+    """One heading style for every page.
+
+    Pages used to mix st.title, st.header and st.subheader, so the same
+    hierarchy rendered at different sizes depending on which page you were on.
+    """
+    st.title(title)
+    if subtitle:
+        st.caption(subtitle)
+
 
 def render_nav_radio():
     """Render the sidebar page picker."""

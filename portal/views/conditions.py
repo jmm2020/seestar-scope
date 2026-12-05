@@ -4,13 +4,13 @@ Reads from /api/conditions/{current,forecast}. Astronomy data renders even
 when the weather API is unreachable (graceful degradation).
 """
 
-import os
-import time
 import logging
+import os
+from datetime import datetime, timezone
 
-import streamlit as st
-import requests
 import plotly.graph_objects as go
+import requests
+import streamlit as st
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ def _check_backend_reachable() -> bool:
         return False
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_current() -> dict | None:
     try:
         resp = requests.get(f"{BACKEND_URL}/api/conditions/current", timeout=10)
@@ -37,6 +38,7 @@ def _fetch_current() -> dict | None:
     return None
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _fetch_forecast(hours: int = 12) -> list[dict]:
     try:
         resp = requests.get(
@@ -54,13 +56,13 @@ def _fetch_forecast(hours: int = 12) -> list[dict]:
 
 def _twilight_label(astro: dict) -> tuple[str, str]:
     """Return (label, color) for twilight state."""
-    if astro["is_astronomical_night"]:
+    if astro.get("is_astronomical_night"):
         return ("Astronomical Night", "#22c55e")  # green — best
-    if astro["is_nautical_twilight"]:
+    if astro.get("is_nautical_twilight"):
         return ("Nautical Twilight", "#facc15")  # yellow
-    if astro["is_civil_twilight"]:
+    if astro.get("is_civil_twilight"):
         return ("Civil Twilight", "#fb923c")  # orange
-    if astro["sun_altitude_deg"] >= 0:
+    if (astro.get("sun_altitude_deg") or 0) >= 0:
         return ("Daytime", "#ef4444")  # red — no observing
     return ("Pre-dark", "#fb923c")
 
@@ -77,48 +79,103 @@ def _moon_phase_label(illumination_pct: float) -> str:
     return "Full Moon"
 
 
+def _forecast_times(forecast: list[dict]) -> list[str]:
+    """Short local HH:MM labels for each forecast point.
+
+    The backend returns hourly points with real timestamps; the chart used to
+    plot them against bare list indices labelled "Hours from now", which was
+    wrong as soon as the first point was not exactly now.
+    """
+    labels = []
+    for point in forecast:
+        raw = point.get("timestamp")
+        if not raw:
+            labels.append("")
+            continue
+        try:
+            dt = datetime.fromisoformat(raw).astimezone()
+            labels.append(dt.strftime("%H:%M"))
+        except ValueError:
+            labels.append("")
+    return labels
+
+
 def render_conditions(config):
     """Main entry point — render observing conditions page."""
-    st.title("\U0001f324️ Observing Conditions")
-    st.caption(
-        f"Site: {getattr(config, 'site_name', 'My Observatory')} "
-        f"({getattr(config, 'site_latitude', 0):.2f}°, "
-        f"{getattr(config, 'site_longitude', 0):.2f}°)"
+    from views.theme import render_page_header
+
+    current = _fetch_current()
+    # The backend owns the coordinates it computed against, so quote it rather
+    # than the UI copy: the two read different config sources and had silently
+    # diverged (UI showed Concord NH while the backend used the 37.12/-123.45
+    # placeholder, so the sky on screen was the wrong sky).
+    site_name = (current or {}).get("site_name") or getattr(config, "site_name", "Unknown site")
+    ui_lat = getattr(config, "site_latitude", 0)
+    ui_lon = getattr(config, "site_longitude", 0)
+    render_page_header(
+        "\U0001f324️ Observing Conditions",
+        f"Site: {site_name} ({ui_lat:.4f}°, {ui_lon:.4f}°)",
     )
 
-    if not _check_backend_reachable():
-        st.error(f"⚠️ Backend API is not reachable at {BACKEND_URL}. Conditions data unavailable.")
-        return
-
-    # Auto-refresh + manual refresh controls
     col_a, col_b = st.columns([3, 1])
     with col_a:
         auto_refresh = st.checkbox("Auto-refresh every 60 seconds", value=False)
     with col_b:
         if st.button("\U0001f504 Refresh Now", use_container_width=True):
+            _fetch_current.clear()
+            _fetch_forecast.clear()
             st.rerun()
 
     st.divider()
 
-    current = _fetch_current()
+    if not _check_backend_reachable():
+        st.error(
+            f"\u26a0\ufe0f Backend API is not reachable at {BACKEND_URL}. "
+            "Start it with `docker compose up -d seestar-portal-backend`."
+        )
+        return
+
+    if auto_refresh:
+        # A fragment re-runs just this section on a timer. The previous
+        # time.sleep(60) + st.rerun() froze the whole session — sidebar, nav
+        # and every other page — for a minute at a time.
+        @st.fragment(run_every=60)
+        def _live_section():
+            _render_conditions_body(_fetch_current())
+
+        _live_section()
+    else:
+        _render_conditions_body(current)
+
+
+def _render_conditions_body(current: dict | None = None) -> None:
+    if current is None:
+        current = _fetch_current()
     if current is None:
         st.error("Could not fetch current conditions from backend.")
         return
 
-    weather = current["weather"]
-    astro = current["astro"]
+    weather = current.get("weather") or {}
+    astro = current.get("astro") or {}
 
-    # --- Weather panel ---
-    if not weather["weather_api_ok"]:
+    if not weather.get("weather_api_ok", False):
         st.warning("⚠️ Open-Meteo weather API unreachable — showing astronomical data only.")
 
+    _render_weather_panel(weather)
+    st.divider()
+    _render_astro_panel(astro)
+    st.divider()
+    _render_forecast_panel()
+
+
+def _render_weather_panel(weather: dict) -> None:
     st.subheader("Current Conditions")
     w1, w2, w3, w4 = st.columns(4)
 
-    cloud = weather["cloud_cover_pct"]
-    wind = weather["wind_speed_ms"]
-    humidity = weather["humidity_pct"]
-    temp = weather["temperature_c"]
+    cloud = weather.get("cloud_cover_pct")
+    wind = weather.get("wind_speed_ms")
+    humidity = weather.get("humidity_pct")
+    temp = weather.get("temperature_c")
 
     w1.metric(
         "Cloud Cover",
@@ -135,23 +192,32 @@ def render_conditions(config):
         f"{humidity}%" if humidity is not None else "—",
         help="High humidity (>80%) increases dew risk",
     )
-    w4.metric("Temperature", f"{temp:.1f} °C" if temp is not None else "—")
+    w4.metric(
+        "Temperature",
+        f"{temp:.1f} °C" if temp is not None else "—",
+        help=f"Local time {datetime.now(timezone.utc).astimezone().strftime('%H:%M')}",
+    )
 
-    st.divider()
 
-    # --- Astro panel ---
+def _render_astro_panel(astro: dict) -> None:
     st.subheader("Astronomy")
     a1, a2, a3, a4 = st.columns(4)
 
-    sun_alt = astro["sun_altitude_deg"]
-    moon_alt = astro["moon_altitude_deg"]
-    moon_ill = astro["moon_illumination_pct"]
+    sun_alt = astro.get("sun_altitude_deg")
+    moon_alt = astro.get("moon_altitude_deg")
+    moon_ill = astro.get("moon_illumination_pct")
     label, color = _twilight_label(astro)
 
     a1.metric(
-        "Sun Altitude", f"{sun_alt:.1f}°", help="Sun position. Astronomical night begins at -18°."
+        "Sun Altitude",
+        f"{sun_alt:.1f}°" if sun_alt is not None else "—",
+        help="Sun position. Astronomical night begins at -18°.",
     )
-    moon_alt_label = f"{moon_alt:.1f}°" if moon_alt >= 0 else "Below horizon"
+    moon_alt_label = (
+        "Below horizon" if moon_alt is not None and moon_alt < 0 else f"{moon_alt:.1f}°"
+        if moon_alt is not None
+        else "—"
+    )
     a2.metric(
         "Moon Altitude",
         moon_alt_label,
@@ -159,7 +225,7 @@ def render_conditions(config):
     )
     a3.metric(
         "Moon Phase",
-        f"{moon_ill:.0f}% — {_moon_phase_label(moon_ill)}",
+        (f"{moon_ill:.0f}% — {_moon_phase_label(moon_ill)}" if moon_ill is not None else "—"),
         help="Moon illumination percentage",
     )
     a4.metric("Twilight", label, help="Astronomical Night = darkest sky for deep-sky imaging")
@@ -172,49 +238,55 @@ def render_conditions(config):
         unsafe_allow_html=True,
     )
 
-    st.divider()
 
-    # --- Forecast strip ---
+def _render_forecast_panel() -> None:
     st.subheader("12-Hour Cloud Cover Forecast")
     forecast = _fetch_forecast(hours=12)
     if not forecast:
         st.info("Forecast unavailable.")
-    else:
-        any_weather = any(p["weather"]["weather_api_ok"] for p in forecast)
-        if not any_weather:
-            st.warning("Open-Meteo forecast unreachable.")
-        else:
-            xs = list(range(len(forecast)))
-            ys = [p["weather"]["cloud_cover_pct"] or 0 for p in forecast]
-            fig = go.Figure()
-            fig.add_trace(
-                go.Scatter(
-                    x=xs,
-                    y=ys,
-                    mode="lines",
-                    fill="tozeroy",
-                    line=dict(color="#00c8ff", width=2),
-                    name="Cloud cover %",
-                )
-            )
-            fig.add_hline(
-                y=20,
-                line=dict(color="#22c55e", width=1, dash="dash"),
-                annotation_text="20% (excellent)",
-                annotation_position="top right",
-            )
-            fig.update_layout(
-                xaxis_title="Hours from now",
-                yaxis_title="Cloud cover (%)",
-                yaxis=dict(range=[0, 100]),
-                height=280,
-                margin=dict(l=40, r=20, t=10, b=40),
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="rgba(10,20,40,0.4)",
-                font=dict(color="#c0d8ff"),
-            )
-            st.plotly_chart(fig, use_container_width=True)
+        return
 
-    if auto_refresh:
-        time.sleep(60)
-        st.rerun()
+    if not any(p.get("weather", {}).get("weather_api_ok") for p in forecast):
+        st.warning("Open-Meteo forecast unreachable.")
+        return
+
+    labels = _forecast_times(forecast)
+    # None means "no data", not "clear sky" — the old `or 0` drew a gap-free
+    # line pretending every missing hour was perfectly clear.
+    cloud = [p.get("weather", {}).get("cloud_cover_pct") for p in forecast]
+    wind = [p.get("weather", {}).get("wind_speed_ms") for p in forecast]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=labels,
+            y=cloud,
+            mode="lines+markers",
+            fill="tozeroy",
+            line=dict(color="#00c8ff", width=2),
+            connectgaps=False,
+            name="Cloud cover %",
+        )
+    )
+    fig.add_hline(
+        y=20,
+        line=dict(color="#22c55e", width=1, dash="dash"),
+        annotation_text="20% (excellent)",
+        annotation_position="top right",
+    )
+    fig.update_layout(
+        xaxis_title="Hour (local)",
+        yaxis_title="Cloud cover (%)",
+        yaxis=dict(range=[0, 100]),
+        height=280,
+        margin=dict(l=40, r=20, t=10, b=40),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(10,20,40,0.4)",
+        font=dict(color="#c0d8ff"),
+        hovermode="x unified",
+    )
+    fig.update_traces(
+        customdata=[[w] for w in wind],
+        hovertemplate="Cloud %{y}<br>Wind %{customdata[0]:.1f} m/s<extra></extra>",
+    )
+    st.plotly_chart(fig, use_container_width=True)

@@ -1,0 +1,27 @@
+# Keep the build context small and deterministic.
+#
+# __pycache__ mattered most: the dev containers run as root and wrote
+# root-owned .pyc files through the bind mount, which then made
+# `docker build` fail with "no permission to read from ...".
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.log
+
+# Not needed in the runtime image. CI runs ruff and pytest against the source
+# tree (see .github/workflows/ci.yml), not inside these containers.
+tests/
+PRPs/
+Dockerfile
+docker-compose.yml
+docker-compose.seestar.yml
+requirements-dev.txt
+
+# Local state and secrets
+config.local.toml
+.env
+data/
+captures/
+sessions/

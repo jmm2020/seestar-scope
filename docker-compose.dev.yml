@@ -11,6 +11,55 @@ services:
   seestar-portal-ui:
     volumes:
       - ./portal:/app
+    environment:
+      # The containers run as root, so writable .pyc files under a bind mount
+      # land on the host owned by root and break the next image build.
+      - PYTHONDONTWRITEBYTECODE=1
     command:
       - "--server.runOnSave=true"
       - "--server.fileWatcherType=auto"
+
+  seestar-portal-backend:
+    volumes:
+      - ./portal/backend:/app/backend
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    # Full CMD replacement — `command:` overwrites the image CMD, it does not
+    # append to it, so uvicorn and its args have to be repeated here.
+    command:
+      - "uvicorn"
+      - "backend.main:app"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8503"
+      - "--reload"
+      - "--reload-dir"
+      - "/app/backend"
+
+  # Lint/test runner. The UI and backend images ship without pytest or ruff, so
+  # running the suite used to mean `pip install` into a container that got
+  # thrown away on the next recreate.
+  portal-dev:
+    build:
+      context: portal
+      dockerfile: Dockerfile
+    container_name: seestar-portal-dev
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    # One place to lint and test: needs the UI deps, the backend deps (the
+    # backend image is the only thing that has fastapi) and the dev tools.
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - >-
+        pip install -q -r /app/requirements.txt
+        -r /app/backend/requirements.txt
+        -r /app/requirements-dev.txt && sleep infinity
+    volumes:
+      - ./portal:/app
+      - ./portal/backend:/app/backend
+    networks:
+      - seestar-net
+    profiles:
+      - dev
