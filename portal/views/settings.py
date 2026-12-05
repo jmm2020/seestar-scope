@@ -73,6 +73,15 @@ def render_settings(config, alpaca=None, stellarium=None):
         if _shadowed("SEESTAR_PORT"):
             _warn_shadowed("ALPACA port", "SEESTAR_PORT")
 
+        discover = st.checkbox(
+            "Search the LAN if this address does not answer",
+            value=bool(_get("seestar", "autodiscover", True)),
+            help="The S50 takes a DHCP lease, so its address can change. When "
+            "enabled the portal sweeps the local /24 for an ALPACA server that "
+            "names itself a Seestar and connects to that instead, then warns "
+            "you that this file is stale. A DHCP reservation on the router is "
+            "still the better fix.",
+        )
         auto_connect = st.checkbox(
             "Auto-connect on startup",
             value=_get("seestar", "auto_connect", True),
@@ -226,6 +235,7 @@ def render_settings(config, alpaca=None, stellarium=None):
             _set("seestar", "ip_address", ip)
             _set("seestar", "alpaca_port", int(port))
             _set("seestar", "auto_connect", auto_connect)
+            _set("seestar", "autodiscover", discover)
             _set("stellarium", "host", st_host)
             _set("stellarium", "port", int(st_port))
             _set("imaging", "default_gain", int(default_gain))
@@ -264,6 +274,36 @@ def render_settings(config, alpaca=None, stellarium=None):
                 )
             except Exception as e:
                 st.error(f"Failed to save: {e}")
+
+    st.divider()
+    st.subheader("Find the Scope")
+    st.caption(
+        "The S50 takes a DHCP lease, so its address can change out from under "
+        "config.toml. This sweeps the local /24 for an ALPACA server that names "
+        "itself a Seestar. It reports what it finds — it does not save."
+    )
+    if st.button("\U0001f50d Scan the network now", type="primary"):
+        from clients.discovery import find_seestar
+
+        with st.spinner("Sweeping the local /24 for ALPACA servers..."):
+            hit = find_seestar(known_ip=_get("seestar", "ip_address", None))
+        if hit:
+            configured = _get("seestar", "ip_address", "")
+            st.success(f"\u2705 {hit.label}")
+            if hit.ip != configured:
+                st.warning(
+                    f"\u21b3 config.toml says `{configured}`, which is stale. "
+                    f"Enter `{hit.ip}` above and Save, and update `.env` plus "
+                    "`alp-config/config.toml` so the bridge agrees."
+                )
+            else:
+                st.caption("config.toml already matches what is on the network.")
+        else:
+            st.error(
+                "No Seestar answered ALPACA on port 32323 on this network. "
+                "Check the scope is powered and ALPACA is enabled in the "
+                "Seestar app."
+            )
 
     st.divider()
     st.subheader("Connection Tests")
