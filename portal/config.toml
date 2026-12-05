@@ -12,8 +12,9 @@ auto_connect = true
 # OPTIONAL — seestar_alp bridge. Only needed for features ZWO has not yet
 # exposed via standard Alpaca: live view (MJPEG stream), stacking control,
 # and raw JSON-RPC (get_device_state, get_view_state, iscope_start_*).
-# Set alp_host to the host running the bridge (e.g. "192.168.0.234" for the
-# Jetson) when those features are wanted; leave defaults otherwise.
+# Set alp_host to the host running the bridge (e.g. "192.168.1.234" for the
+# Jetson) when those features are wanted; inside compose use "seestar-alp".
+# ALP_HOST in the compose environment overrides this either way.
 alp_host = "localhost"
 alp_port = 5555
 img_port = 7556                   # MJPEG live view stream port (bridge)
@@ -38,7 +39,11 @@ use_builtin = true                 # use built-in Messier/NGC catalog
 use_stellarium_lookup = true       # also use Stellarium for object lookup
 
 [site]
-latitude = 37.12                   # degrees N (positive), S (negative)
-longitude = -123.45                # degrees E (positive), W (negative)
-elevation_m = 0                    # meters above sea level
-name = "My Observatory"
+# Concord, NH — must agree with SITE_LAT / SITE_LON / SITE_NAME in .env, which
+# is what the backend actually reads. The previous values (37.12, -123.45,
+# "My Observatory") were the upstream placeholder for Half Moon Bay, CA, and
+# left this file describing the wrong observing site for over six months.
+latitude = 43.1892                 # degrees N (positive), S (negative)
+longitude = -71.5121               # degrees E (positive), W (negative)
+elevation_m = 85                   # meters above sea level
+name = "Concord NH"

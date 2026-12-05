@@ -1,13 +1,22 @@
 """Settings configuration page."""
 
+import os
+from pathlib import Path
+
 import streamlit as st
 import toml
-from pathlib import Path
 
 
 def render_settings(config, alpaca=None, stellarium=None):
     """Render settings page. Config can be a Config object or raw dict."""
-    st.header("\u2699\ufe0f Settings")
+    from views.theme import render_page_header
+
+    render_page_header(
+        "\u2699\ufe0f Settings",
+        "Writes portal/config.toml. Values overridden by an environment "
+        "variable or a .env entry are marked below — changing those here "
+        "has no effect until the env var is removed.",
+    )
 
     # Support both Config object and raw dict
     def _get(section, key, default=None):
@@ -16,6 +25,21 @@ def render_settings(config, alpaca=None, stellarium=None):
         elif isinstance(config, dict):
             return config.get(section, {}).get(key, default)
         return default
+
+    def _shadowed(*env_names: str) -> str | None:
+        """Name the env var that would silently override a config.toml value."""
+        for name in env_names:
+            if os.environ.get(name):
+                return name
+        return None
+
+    def _warn_shadowed(field: str, *env_names: str) -> None:
+        winner = _shadowed(*env_names)
+        if winner:
+            st.caption(
+                f"\u26a0\ufe0f {field} is currently overridden by `{winner}"
+                f"={os.environ[winner]}` — this field will be ignored."
+            )
 
     def _set(section, key, value):
         if hasattr(config, "_data"):
@@ -31,7 +55,7 @@ def render_settings(config, alpaca=None, stellarium=None):
         )
         ip = st.text_input(
             "Seestar IP Address",
-            value=_get("seestar", "ip_address", "192.168.0.132"),
+            value=_get("seestar", "ip_address", "192.168.1.136"),
             help="Wi-Fi IP address of the Seestar S50. Find it in your "
             "router's DHCP table or the ZWO app's network info.",
         )
@@ -44,6 +68,11 @@ def render_settings(config, alpaca=None, stellarium=None):
             "uses 32323 by default. Do not change unless "
             "you have a custom configuration.",
         )
+        if _shadowed("SEESTAR_IP"):
+            _warn_shadowed("Seestar IP", "SEESTAR_IP")
+        if _shadowed("SEESTAR_PORT"):
+            _warn_shadowed("ALPACA port", "SEESTAR_PORT")
+
         auto_connect = st.checkbox(
             "Auto-connect on startup",
             value=_get("seestar", "auto_connect", True),
@@ -64,6 +93,9 @@ def render_settings(config, alpaca=None, stellarium=None):
             "if it's on the same machine, or an IP address for "
             "a remote instance.",
         )
+        if _shadowed("STELLARIUM_HOST"):
+            _warn_shadowed("Stellarium host", "STELLARIUM_HOST")
+
         st_port = st.number_input(
             "Stellarium Port",
             value=_get("stellarium", "port", 8090),
@@ -72,6 +104,80 @@ def render_settings(config, alpaca=None, stellarium=None):
             help="Stellarium Remote Control plugin port. Default is "
             "8090. Must match the port in Stellarium's plugin settings "
             "(Configuration > Plugins > Remote Control > Configure).",
+        )
+
+        st.subheader("seestar_alp Bridge")
+        st.caption(
+            "Only needed for what the ZWO firmware does not expose over "
+            "standard ALPACA: MJPEG live view, stacking control, and raw "
+            "JSON-RPC (get_device_state, get_view_state)."
+        )
+        b1, b2, b3 = st.columns(3)
+        with b1:
+            alp_host = st.text_input(
+                "Bridge Host",
+                value=_get("seestar", "alp_host", "localhost"),
+                help="Host running seestar_alp. Inside the compose network "
+                "this is usually the service name, seestar-alp.",
+            )
+        with b2:
+            alp_port = st.number_input(
+                "Bridge Action Port",
+                value=_get("seestar", "alp_port", 5555),
+                min_value=1,
+                max_value=65535,
+            )
+        with b3:
+            img_port = st.number_input(
+                "MJPEG Stream Port",
+                value=_get("seestar", "img_port", 7556),
+                min_value=1,
+                max_value=65535,
+                help="Published to the host so the browser can reach the "
+                "live view directly.",
+            )
+        if _shadowed("ALP_HOST", "SEESTAR_ALP_HOST"):
+            _warn_shadowed("Bridge host", "ALP_HOST", "SEESTAR_ALP_HOST")
+
+        st.subheader("Observing Site")
+        st.caption(
+            "Used for cloud cover, sun/moon altitude and twilight. The site "
+            "here must match where the scope actually is — Conditions "
+            "previously computed the sky for a placeholder in California."
+        )
+        s1, s2, s3, s4 = st.columns(4)
+        with s1:
+            site_name = st.text_input(
+                "Site Name", value=_get("site", "name", "My Observatory")
+            )
+        with s2:
+            site_lat = st.number_input(
+                "Latitude", value=float(_get("site", "latitude", 43.1892)),
+                min_value=-90.0, max_value=90.0, step=0.0001, format="%.4f",
+                help="Degrees N positive, S negative.",
+            )
+        with s3:
+            site_lon = st.number_input(
+                "Longitude", value=float(_get("site", "longitude", -71.5121)),
+                min_value=-180.0, max_value=180.0, step=0.0001, format="%.4f",
+                help="Degrees E positive, W negative.",
+            )
+        with s4:
+            site_elev = st.number_input(
+                "Elevation (m)", value=float(_get("site", "elevation_m", 0)),
+                min_value=-500.0, max_value=9000.0, step=1.0,
+            )
+        for label, names in (
+            ("SITE_LAT", ("SITE_LAT", "SITE_LATITUDE")),
+            ("SITE_LON", ("SITE_LON", "SITE_LONGITUDE")),
+        ):
+            if _shadowed(*names):
+                _warn_shadowed(f"Site {label.split('_')[-1].title()}", *names)
+        st.warning(
+            "\u2139\ufe0f The **backend** computes conditions from SITE_LAT / "
+            "SITE_LON in `.env`, not from this file. Save here and mirror the "
+            "values into `.env`, then `docker compose up -d "
+            "seestar-portal-backend`, or Conditions will disagree."
         )
 
         st.subheader("Imaging Defaults")
@@ -126,9 +232,18 @@ def render_settings(config, alpaca=None, stellarium=None):
             _set("imaging", "default_exposure_seconds", float(default_exp))
             _set("imaging", "save_directory", save_dir)
             _set("ui", "refresh_interval_seconds", refresh)
+            _set("seestar", "alp_host", alp_host)
+            _set("seestar", "alp_port", int(alp_port))
+            _set("seestar", "img_port", int(img_port))
+            _set("site", "name", site_name)
+            _set("site", "latitude", float(site_lat))
+            _set("site", "longitude", float(site_lon))
+            _set("site", "elevation_m", float(site_elev))
 
             # Write to config.toml
             config_data = config._data if hasattr(config, "_data") else config
+            # /app/config.toml is mounted from the repo, so this write now
+            # survives a container recreate and shows up as a git diff.
             config_path = Path(__file__).parent.parent / "config.toml"
             try:
                 with open(config_path, "w") as f:
@@ -136,7 +251,17 @@ def render_settings(config, alpaca=None, stellarium=None):
                 # Drop cached Stellarium client so it picks up the new host/port
                 # on next rerun (app.py recreates it from config when missing).
                 st.session_state.pop("stellarium", None)
-                st.success("Settings saved! Stellarium will reconnect on next page load.")
+                # The AlpacaClient and config are cached in session_state, so a
+                # save does not take effect until they are rebuilt. Without this
+                # the page said "saved" while the running app kept the old IP.
+                st.session_state.pop("alpaca", None)
+                st.session_state.pop("config", None)
+                st.session_state.pop("connected", None)
+                st.success(
+                    "Settings saved to portal/config.toml. Devices reconnect on "
+                    "the next page load. Backend-side settings (site, scope IP) "
+                    "come from .env and need `docker compose up -d` to apply."
+                )
             except Exception as e:
                 st.error(f"Failed to save: {e}")
 

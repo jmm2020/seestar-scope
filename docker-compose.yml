@@ -103,6 +103,13 @@ services:
       - SITE_ELEVATION_M=${SITE_ELEVATION_M:-85}
     volumes:
       - sessions-data:/app/sessions
+      # The UI reads portal/config.toml (see portal/config_loader.py), and the
+      # Settings page writes it back. Without a mount those edits landed on the
+      # image's copy inside the container and vanished on the next recreate —
+      # which is why changing the scope IP in the UI appeared to save and then
+      # do nothing. Mounting it makes the edit durable and shows up as a git
+      # diff in a tracked file.
+      - ./portal/config.toml:/app/config.toml
       # Read-only view of the backend's data dir. The Stacking page renders the
       # stacked JPEG by path (views/stacking.py render_result); that path lives
       # in the gallery-db volume, which only the backend mounted, so the
