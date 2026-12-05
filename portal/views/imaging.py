@@ -1021,6 +1021,42 @@ def _render_comparison(original, enhanced):
         else:
             st.image(original, caption="Original (Raw)", use_container_width=True)
 
+def _register_in_gallery(filepath: str, target_name: str, processed: bool = False) -> bool:
+    """Index a saved capture in the backend gallery so it is listable.
+
+    The save path wrote PNGs and returned a path, but never told the gallery
+    database: GalleryDatabase.add_image() existed with no caller and no POST
+    route, so the Gallery page and its stats were permanently empty and the
+    Stacking page had no frames to offer.
+    """
+    payload = {
+        "png_path": str(filepath),
+        "session_id": str(st.session_state.get("active_session_id") or "manual"),
+        "target": target_name,
+        "exposure": float(st.session_state.get("img_exposure", 10.0)),
+        "gain": int(st.session_state.get("gain_slider", 80)),
+        "filter": st.session_state.get("filter_name") or "L",
+        "processed": bool(processed),
+    }
+    try:
+        resp = requests.post(f"{BACKEND_URL}/api/gallery/", json=payload, timeout=5)
+        if resp.status_code in (201, 200):
+            return True
+        logger.warning(
+            "gallery registration refused for %s: HTTP %s %s",
+            filepath,
+            resp.status_code,
+            resp.text[:160],
+        )
+    except requests.RequestException as exc:
+        logger.warning("gallery registration failed for %s: %s", filepath, exc)
+    st.warning(
+        f"Saved to `{filepath}`, but the backend gallery did not index it — "
+        "it will not appear on the Gallery page or in Stacking's frame picker."
+    )
+    return False
+
+
 
 def _render_preview_and_save(alpaca, config):
     """Download image, show enhancement panel + comparison, and offer saves."""
@@ -1080,7 +1116,8 @@ def _render_preview_and_save(alpaca, config):
         if st.button("Save Raw", key="btn_save_raw", use_container_width=True):
             save_dir = getattr(config, "save_directory", "./captures")
             filepath = save_image(image, target_name, save_dir=save_dir)
-            st.success(f"Raw saved: {filepath}")
+            indexed = _register_in_gallery(filepath, target_name)
+            st.success(f"Raw saved: {filepath}" + (" \u2713 indexed in gallery" if indexed else ""))
             # Log frame to active session
             sid = st.session_state.get("active_session_id")
             if sid is not None:
@@ -1115,7 +1152,11 @@ def _render_preview_and_save(alpaca, config):
         ):
             save_dir = getattr(config, "save_directory", "./captures")
             filepath = save_image(enhanced, f"{target_name}_enhanced", save_dir=save_dir)
-            st.success(f"Enhanced saved: {filepath}")
+            indexed = _register_in_gallery(filepath, f"{target_name} (enhanced)", processed=True)
+            st.success(
+                f"Enhanced saved: {filepath}"
+                + (" \u2713 indexed in gallery" if indexed else "")
+            )
     with col_dl_enh:
         st.write("")
         st.write("")
@@ -1143,6 +1184,7 @@ def _render_preview_and_save(alpaca, config):
             f"{loop_target}_frame{completed}",
             save_dir=save_dir,
         )
+        _register_in_gallery(filepath, f"{loop_target} frame {completed}")
         st.caption(f"Auto-saved frame {completed}: {filepath}")
 
         if completed < total:

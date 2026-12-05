@@ -5,8 +5,9 @@ Provides REST endpoints for browsing captured images.
 Integrates with GalleryDatabase (SQLite) for filtering/searching.
 """
 
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
 from pathlib import Path
@@ -15,12 +16,93 @@ import logging
 
 from PIL import Image
 
-from ..models.gallery import GalleryDatabase, GalleryFilter, ImageRecord, GalleryStats
+from ..models.gallery import (
+    GalleryDatabase,
+    GalleryFilter,
+    ImageMetadata,
+    ImageRecord,
+    GalleryStats,
+)
 from ..database import get_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["gallery"])
+
+
+class RegisterImageRequest(BaseModel):
+    """Minimal payload for indexing a capture the UI already wrote to disk."""
+
+    png_path: str
+    fits_path: Optional[str] = None
+    session_id: str = "manual"
+    # target / exposure / gain are required by ImageMetadata, so they are
+    # required here too — accepting None and failing inside the insert would
+    # surface as a 500 instead of a 422 naming the field.
+    target: str
+    exposure: float = Field(ge=0, le=2000)
+    gain: int = Field(ge=0, le=400)
+    filter: Optional[str] = None
+    ra: Optional[float] = None
+    dec: Optional[float] = None
+    temperature: Optional[float] = None
+    telescope: str = "Seestar S50"
+    # Marks the record as an already-processed frame so Gallery's
+    # "Processed only" filter means something.
+    processed: bool = False
+
+
+@router.post("/", response_model=dict, status_code=201)
+def register_image(payload: RegisterImageRequest, db: GalleryDatabase = Depends(get_db)):
+    """Index a captured image so the Gallery can list it.
+
+    GalleryDatabase.add_image() existed since the gallery was written but had no
+    caller anywhere in the codebase, and no POST route exposed it. Captures were
+    therefore written to disk and never recorded: the Gallery page and its stats
+    stayed empty forever, and the Stacking page could not offer recent frames.
+    """
+    path = Path(payload.png_path)
+    if not path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=f"png_path does not exist on the backend filesystem: {payload.png_path}",
+        )
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"not a file: {payload.png_path}")
+
+    try:
+        record = gallery_record_from_payload(payload)
+        image_id = db.add_image(record)
+    except HTTPException:
+        raise
+    except Exception as exc:  # sqlite/IntegrityError etc.
+        logger.error("Failed to register image %s: %s", payload.png_path, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"database insert failed: {exc}")
+
+    logger.info("Registered gallery image id=%s path=%s", image_id, payload.png_path)
+    return {"status": "registered", "id": image_id, "png_path": payload.png_path}
+
+
+def gallery_record_from_payload(payload: RegisterImageRequest) -> ImageRecord:
+    metadata = ImageMetadata(
+        target=payload.target,
+        exposure=float(payload.exposure),
+        gain=int(payload.gain),
+        filter=payload.filter or "L",
+        ra=payload.ra,
+        dec=payload.dec,
+        temperature=payload.temperature,
+        binning="1x1",
+        telescope=payload.telescope,
+    )
+    return ImageRecord(
+        fits_path=payload.fits_path or payload.png_path,
+        png_path=payload.png_path,
+        session_id=payload.session_id,
+        captured_at=datetime.utcnow(),
+        metadata=metadata,
+        processed=payload.processed,
+    )
 
 
 @router.get("/", response_model=List[ImageRecord])

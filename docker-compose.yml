@@ -103,6 +103,13 @@ services:
       - SITE_ELEVATION_M=${SITE_ELEVATION_M:-85}
     volumes:
       - sessions-data:/app/sessions
+      # Captures saved from the Imaging page (utils/image_processing.save_image,
+      # with [imaging] save_directory = "./captures" resolved against /app) landed
+      # in the UI container's writable layer only. Two consequences: the files were
+      # deleted on the next recreate, and the backend — which mounts this same
+      # volume at the same path — never saw them, so nothing saved through the UI
+      # could ever be stacked or listed. Sharing the volume fixes both.
+      - captures-data:/app/captures
       # The UI reads portal/config.toml (see portal/config_loader.py), and the
       # Settings page writes it back. Without a mount those edits landed on the
       # image's copy inside the container and vanished on the next recreate —
