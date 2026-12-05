@@ -68,7 +68,7 @@ name = "Seestar Alpha"
 # Containerized ALP can't resolve mDNS (`seestar.local`); use the device's
 # DHCP-assigned LAN IP directly. Update if your S50's IP changes — consider
 # a DHCP reservation on the router to keep this stable.
-ip_address = "192.168.1.136"
+ip_address = "192.168.1.137"
 # Portal hard-codes ALPACA device index 0 in all telescope URLs; the seestar
 # entry must register at the same index or every call fails with 404.
 device_num = 0
