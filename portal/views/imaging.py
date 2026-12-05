@@ -29,6 +29,7 @@ except Exception:
     BACKEND_PORT = 8503
 
 
+
 # --- Session Status ---
 
 
@@ -232,36 +233,41 @@ def _render_live_stack_panel():
 
 
 def _render_stacking_controls(alpaca, view, is_stacking):
-    """Gain, exposure, LP filter, and start/stop/restart buttons."""
+    """Gain and LP filter, plus start/stop/restart buttons."""
     st.subheader("Stacking Controls")
 
     current_gain = view.get("gain", 80) if view else 80
 
-    col_gain, col_exp, col_lp = st.columns(3)
+    # There is deliberately no stack-exposure control here. The page used to
+    # render an "Exposure (ms)" number input that nothing ever read: stacking
+    # starts via iscope_start_stack and the only control the bridge sends is
+    # set_control_value(["gain", ...]). Seestar stacks a continuous feed rather
+    # than taking timed frames, so the value was not just unwired — the concept
+    # does not apply. Timed exposure lives in Single Frame Capture below, where
+    # start_exposure() actually uses it.
+    col_gain, col_lp = st.columns(2)
     with col_gain:
         gain = st.slider("Stack Gain", 0, 400, value=int(current_gain), step=1, key="stack_gain")
-    with col_exp:
-        st.number_input(
-            "Exposure (ms)",
-            min_value=1000,
-            max_value=30000,
-            value=10000,
-            step=1000,
-            key="stack_exp",
-        )
     with col_lp:
         lp_on = view.get("lp_filter", False) if view else False
         lp_filter = st.checkbox("LP Filter", value=lp_on, key="stack_lp")
+
+    scope_ready = bool(alpaca.connected_devices.get("camera"))
+    if not scope_ready:
+        st.caption(
+            "\u26d4 Stacking needs a live camera connection. Reconnect the "
+            "scope from the sidebar to enable these controls."
+        )
 
     col_start, col_stop, col_restart = st.columns(3)
     with col_start:
         if st.button(
             "Start Stack",
             type="primary",
-            disabled=is_stacking,
+            disabled=is_stacking or not scope_ready,
             use_container_width=True,
             key="btn_start_stack",
-            help="Begin a new stacking session at the current gain/exposure",
+            help="Begin a new stacking session at the current gain",
         ):
             with st.spinner("Starting stack..."):
                 try:
@@ -290,7 +296,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
     with col_stop:
         if st.button(
             "Stop Stack",
-            disabled=not is_stacking,
+            disabled=not is_stacking or not scope_ready,
             use_container_width=True,
             key="btn_stop_stack",
             help="Stop the active stacking session",
@@ -322,6 +328,7 @@ def _render_stacking_controls(alpaca, view, is_stacking):
         if st.button(
             "Restart Stack",
             use_container_width=True,
+            disabled=not scope_ready,
             key="btn_restart_stack",
             help="Stop the current stack (if any) and start a fresh one",
         ):
@@ -1130,9 +1137,16 @@ def _render_preview_and_save(alpaca, config):
 
 def render_imaging(alpaca, config):
     """Render the camera imaging page."""
-    st.header("\U0001f4f7 Camera & Imaging")
+    from views.theme import render_page_header
 
-    alp_available = alpaca.is_alp_available()
+    render_page_header(
+        "\U0001f4f7 Camera & Imaging",
+        "Live stacking from the scope, plus single-frame capture.",
+    )
+
+    # timeout=3 x 2 internal attempts, so a dead bridge costs ~6s per
+    # render instead of the default 6s x 2 = 12s.
+    alp_available = alpaca.is_alp_available(timeout=3)
     if not alp_available:
         st.warning(
             f"⚠️ **seestar_alp bridge is not responding** at `{alpaca.alp_base_url}` — "
