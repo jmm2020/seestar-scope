@@ -13,25 +13,31 @@ Two-service bridge-network design (unified `docker-compose.yml` at repo root):
 | **seestar-portal-backend** (FastAPI) | `portal/backend/` | `seestar-portal-backend` | :8503 |
 | **seestar-enhance** | `UCIS-v1:src/services/seestar_enhance` | separate service | :8504 |
 
-Both Docker services share the `seestar-net` bridge network. Both the UI (`:8502`) and portal backend (`:8503`) are published to the host; 8503 is accessed directly by the browser for WebSocket connections. The portal backend reaches the Seestar S50 directly at `192.168.0.132:32323` (ALPACA REST) on the LAN — no bridge container.
+**Updated 2026-12-05.** The stack runs on the **workstation (192.168.1.150)**, not the Jetson, and the sentence above this one claiming there is "no bridge container" was false — `seestar-alp` has been running since the beginning and is required for MJPEG, stacking control and native JSON-RPC. All services share the `seestar-net` bridge network; UI (`:8502`), backend (`:8503`), bridge (`:5555`, `:7556`) and Stellarium (`:8091`) are published to the host. The portal reaches the S50 at `192.168.1.137:32323` — **but that address is a DHCP lease and has changed three times (.0.132 → .1.136 → .1.137)**, so `portal/clients/discovery.py` sweeps the /24 for TCP 32323 and confirms the responder via `telescope/0/name` when the configured value is stale.
 
 ## Network Topology
 
 ```
-LAN (192.168.0.x)
+LAN (192.168.1.0/24)
   │
-  ├── Workstation (or Jetson Orin)
+  ├── Workstation 192.168.1.150  (source AND running stack)
   │     └── Docker bridge: seestar-net
   │           ├── seestar-portal-ui      → host:8502  (Streamlit)
-  │           └── seestar-portal-backend → host:8503  (FastAPI — REST + WebSocket, published to host)
+  │           ├── seestar-portal-backend → host:8503  (FastAPI — REST + WebSocket)
+  │           ├── seestar-alp            → host:5555 (action API), :7556 (MJPEG)
+  │           └── seestar-stellarium     → host:8091 → container:8090
   │     └── seestar-enhance  →  host:8504  (FastAPI + CUDA — separate service)
   │
-  └── Seestar S50
-        └── 192.168.0.132:32323  (native ALPACA REST)
+  └── Seestar S50  (DHCP — currently 192.168.1.137)
+        ├── 32323  native ALPACA REST          ← works; telemetry, slew, capture
+        ├── 4700   native JSON-RPC             ← accepts TCP, NEVER replies (PEM/verify gate)
+        ├── 4701   guest JSON-RPC              ← accepts TCP, NEVER replies on this firmware
+        ├── 4800/4801 imaging streams          ← open, but zero bytes unless scope is streaming
+        └── 80     static file server          ← no JSON API, 404s on /api, /status, /device
 ```
 
 The portal UI talks to the portal backend via `http://seestar-portal-backend:8503` (container DNS).
-The portal backend talks to the S50 directly at `http://192.168.0.132:32323` (native ALPACA REST — firmware 7.34+).
+The portal talks to the S50 at `http://<scope-ip>:32323` (native ALPACA REST, ALPACA 1.3.4) for telemetry and imaging, and to `http://seestar-alp:5555` for MJPEG, stacking control and native JSON-RPC. The native request path is gated: see `AGENTS.md` for what works and what does not.
 `seestar-enhance` is a standalone service called by the portal for post-stack processing.
 
 ## Portal Stack (`portal/`)
@@ -43,8 +49,7 @@ The portal backend talks to the S50 directly at `http://192.168.0.132:32323` (na
 | `auth/provider.py` | `AuthProvider` — Supabase SDK wrapper; `sign_in_email`, `sign_in_oauth`, `exchange_code_for_session`, `sign_out`, `reset_password_email`; returns `None`/`False` on all failures |
 | `auth/providers_config.py` | `ProviderConfig` dataclass + `PROVIDERS` list; `get_enabled_providers()` / `get_oauth_providers()` filter helpers |
 | `auth/session.py` | `st.session_state` binding for Supabase JWT; `store_session`, `clear_session`, `get_session`, `is_authenticated`, `current_user_id`, `current_user_email`, `current_user_created_at` |
-| `pages/__init__.py` | Pages package marker |
-| `pages/account.py` | Account page — login/signup/OAuth callback/account info/logout; `render_account()` is the auth-gate landing target |
+| `views/account.py` | Account page — login/signup/OAuth callback/account info/logout; `render_account()` is the auth-gate landing target. Lives in `views/` deliberately: a top-level `pages/` dir makes Streamlit render a second nav. Billing is a sub-view via `st.session_state["show_billing"]` |
 | `config.toml` | Runtime config (S50 IP, ports, imaging defaults, site coordinates) |
 | `config_loader.py` | TOML config loader with env-var overrides |
 | `requirements.txt` | Python dependencies |
@@ -113,7 +118,7 @@ All env vars override their `config.toml` counterparts.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `SEESTAR_IP` | `192.168.0.132` | Seestar S50 IP address |
+| `SEESTAR_IP` | `192.168.1.137` | Seestar S50 IP — DHCP, changes. Backend only; the UI reads `portal/config.toml`. Auto-discovery recovers when they drift |
 | `SEESTAR_PORT` | `32323` | Seestar S50 ALPACA port (32323 for all modes) |
 | `SITE_LAT` | `37.12` | Observing site latitude (°N positive) |
 | `SITE_LON` | `-123.45` | Observing site longitude (°E positive) |
@@ -197,7 +202,7 @@ Jetson Orin runs the portal (UI + FastAPI backend, no GPU required; seestar-enha
 Deployment artefacts live in `deploy/jetson/` in this repo (generated from `UCIS-v1:projects/seestar-scope/deploy/jetson/`):
 - `setup.sh` — idempotent one-shot installer (Docker + clone + build + systemd)
 - `seestar-stack.service` — systemd unit; brings stack up at boot with `Restart=always`
-- `.env.example` — Jetson-specific environment defaults (SEESTAR_IP=192.168.0.132)
+- `.env.example` — environment defaults (SEESTAR_IP is a DHCP address; see `portal/clients/discovery.py`)
 - `README.md` — first-boot checklist, disk requirements, and troubleshooting
 
 See `deploy/jetson/README.md` for the full first-boot procedure.
@@ -210,13 +215,13 @@ User (browser)
   ▼
 portal views/imaging.py
   │ POST /api/sessions/ (auto-create session)       ← NEW
-  │ POST /api/v1/camera/0/startexposure  → 192.168.0.132:32323 (native ALPACA)
+  │ PUT  /api/v1/camera/0/startexposure  → <scope-ip>:32323 (native ALPACA)
   ▼
 Seestar S50 hardware
   │ exposes ALPACA REST natively on :32323
   ▼
 portal backend
-  │ GET /api/v1/camera/0/imagearray  → 192.168.0.132:32323
+  │ GET /api/v1/camera/0/imagearray  → <scope-ip>:32323
   ▼
 portal utils/image_processing.py
   │ normalize → PIL Image → apply_stretch()
