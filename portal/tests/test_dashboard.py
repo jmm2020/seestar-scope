@@ -6,23 +6,12 @@ from unittest.mock import MagicMock
 
 # Stub heavy/unavailable packages before any project imports resolve them.
 # dashboard.py → utils.coordinates (via utils/__init__ → utils.image_processing → numpy)
-for _mod in (
-    "streamlit",
-    "numpy",
-    "PIL",
-    "PIL.Image",
-    "scipy",
-    "skimage",
-    "cv2",
-    "sep",
-    "photutils",
-    "astroalign",
-    "lacosmic",
-    "utils.image_processing",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from tests.stub_support import HEAVY_STUBS, stub_missing_modules
+
+stub_missing_modules(HEAVY_STUBS)
 
 import pytest  # noqa: E402
 
