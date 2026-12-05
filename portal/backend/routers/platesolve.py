@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import Optional, List
+import os
 import shutil
 
 from ..services.platesolve_service import (
@@ -22,11 +23,47 @@ from ..services.platesolve_service import (
 router = APIRouter(prefix="/api/platesolve", tags=["platesolve"])
 
 # Initialize ASTAP service (singleton)
+# data_root defaulted to /data/seestar, a path that exists in no container in
+# this stack — the backend's writable roots are /app/data and /app/captures.
+_PLATESOLVE_DATA_ROOT = os.environ.get("PLATESOLVE_DATA_ROOT", "/app/data/platesolve")
+_ASTAP_BIN = os.environ.get("ASTAP_BIN", "astap")
+
 astap_service = ASTAPService(
-    astap_bin="astap",
-    data_root="/data/seestar",
+    astap_bin=_ASTAP_BIN,
+    data_root=_PLATESOLVE_DATA_ROOT,
     timeout_sec=120,
 )
+
+
+def astap_status() -> dict:
+    """Report whether plate solving can actually run in this container.
+
+    The backend image installs siril but never installed astap, so every solve
+    failed with the raw errno string "[Errno 2] No such file or directory:
+    'astap'" — after the caller had waited through the request. Nothing on the
+    Platesolve page checked, so it advertised a feature that cannot work.
+    """
+    import shutil as _shutil
+
+    found = _shutil.which(_ASTAP_BIN)
+    catalog_dir = os.environ.get("ASTAP_CATALOG_DIR", "")
+    return {
+        "available": bool(found),
+        "binary": found or _ASTAP_BIN,
+        "data_root": _PLATESOLVE_DATA_ROOT,
+        "data_root_exists": Path(_PLATESOLVE_DATA_ROOT).parent.is_dir(),
+        "catalog_configured": bool(catalog_dir),
+        "detail": (
+            "astap found"
+            if found
+            else (
+                f"'{_ASTAP_BIN}' is not installed in the seestar-portal-backend "
+                "image and is not on PATH. Install ASTAP (and its star catalogs) "
+                "or point ASTAP_BIN at an existing binary; until then plate "
+                "solving is unavailable."
+            )
+        ),
+    }
 
 
 # ============================================================================
@@ -146,6 +183,12 @@ def _result_to_response(result: PlatesolvingResult) -> SolveResponse:
 # ============================================================================
 # API Endpoints
 # ============================================================================
+
+
+@router.get("/health", response_model=dict)
+async def platesolve_health():
+    """Capability probe for the Platesolve page."""
+    return astap_status()
 
 
 @router.post("/solve", response_model=SolveResponse)

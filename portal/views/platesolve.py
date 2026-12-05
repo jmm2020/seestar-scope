@@ -14,9 +14,27 @@ import streamlit as st
 
 from views.theme import render_page_header
 
-from views.backend_api import BACKEND_URL, backend_down_message, backend_health
+from views.backend_api import (
+    BACKEND_URL,
+    backend_down_message,
+    backend_health,
+    get_json,
+)
 
 logger = logging.getLogger(__name__)
+_ASTAP_SETUP_HELP = """
+1. Install ASTAP into the backend image — add its package or a pinned release
+   to `portal/backend/Dockerfile`, alongside the existing `siril` install.
+2. ASTAP needs star catalog index files (D50 / D100). Point `ASTAP_CATALOG_DIR`
+   at the directory holding them.
+3. If the binary is not named `astap`, set `ASTAP_BIN` to its path.
+4. Recreate the service: `docker compose up -d seestar-portal-backend`
+
+Until then, single-frame capture still works, and the scope's *own* plate solve
+results are visible on the Dashboard under **Scope Event Stream**.
+"""
+
+
 
 
 
@@ -32,10 +50,28 @@ def render_platesolve(alpaca=None):
         st.error(backend_down_message())
         return
 
+    # ASTAP was never installed in the backend image, so every solve failed —
+    # but only after the request ran, with the raw errno string
+    # "[Errno 2] No such file or directory: 'astap'" as the only clue. Say it
+    # up front and stop offering a button that cannot succeed.
+    astap = get_json("/api/platesolve/health", timeout=5)
+    solver_ready = bool(astap and astap.get("available"))
+    if not solver_ready:
+        st.error(
+            "\U0001f6ab **Plate solving is unavailable** — "
+            + (
+                astap.get("detail", "ASTAP is not installed.")
+                if astap
+                else "The backend did not report ASTAP status."
+            )
+        )
+        with st.expander("How to enable plate solving"):
+            st.markdown(_ASTAP_SETUP_HELP)
+
     col1, col2 = st.columns(2)
 
     with col1:
-        render_solve_controls(alpaca)
+        render_solve_controls(alpaca, solver_ready=solver_ready)
 
     with col2:
         render_session_history()
@@ -71,7 +107,7 @@ def list_solvable_files(limit: int = 40) -> list[str]:
 
 
 
-def render_solve_controls(alpaca=None):
+def render_solve_controls(alpaca=None, solver_ready: bool = True):
     """Render plate solving configuration and execution controls."""
     st.markdown("### 🔍 Solve Configuration")
 
@@ -199,7 +235,7 @@ def render_solve_controls(alpaca=None):
         "🚀 Solve Image",
         type="primary",
         use_container_width=True,
-        disabled=not (image_path or uploaded_file),
+        disabled=not (image_path or uploaded_file) or not solver_ready,
     )
 
     if solve_button:
