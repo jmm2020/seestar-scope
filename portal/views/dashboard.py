@@ -14,7 +14,12 @@ logger = logging.getLogger(__name__)
 
 def render_dashboard(alpaca, stellarium):
     """Render the main status dashboard."""
-    st.header("\u2604\ufe0f Seestar S50 Dashboard")
+    from views.theme import render_page_header
+
+    render_page_header(
+        "\u2604\ufe0f Seestar S50 Dashboard",
+        "Mount, camera and native scope telemetry at a glance.",
+    )
 
     scope_online = bool(alpaca.connected_devices.get("telescope", False))
     if not scope_online:

@@ -533,7 +533,18 @@ def _render_load_dialog():
 
 def render_sequence(alpaca, stellarium):
     """Render the imaging sequence builder page."""
-    st.header("\U0001f3ac Imaging Sequence Builder")
+    from views.theme import render_page_header
+
+    render_page_header(
+        "\U0001f3ac Imaging Sequence Builder",
+        "Queue multiple targets, each with its own exposure, gain and filter.",
+    )
+    if not alpaca.connected_devices.get("telescope"):
+        st.info(
+            f"\U0001f50c No telescope at `{alpaca.host}:{alpaca.port}` — you can "
+            "still build and save a plan, but Run Sequence stays disabled until "
+            "the scope answers."
+        )
     _init_sequence_state()
     _render_add_target(stellarium)
     st.divider()
