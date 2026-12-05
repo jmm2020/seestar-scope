@@ -8,6 +8,7 @@ Calls FastAPI backend at BACKEND_URL/api/stacking/*.
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import requests
@@ -44,14 +45,20 @@ def render_stacking(alpaca, config):
 
     status = get_stacking_status()
     if status is None:
-        st.error("Failed to get stacking status from backend")
+        st.error(
+            "Failed to get stacking status from the backend. "
+            "It answered /health but not /api/stacking/status — check the "
+            "stacking router is registered."
+        )
         return
 
     is_running = bool(status.get("running", False))
-    latest_result = status.get("latest_result")
 
     if is_running:
-        st.info("\U0001f504 **Stacking pipeline is running...** Please wait.")
+        st.info(
+            "\U0001f504 **Stacking pipeline is running.** This panel refreshes every 3 "
+            "seconds until it finishes."
+        )
 
     st.divider()
 
@@ -63,14 +70,27 @@ def render_stacking(alpaca, config):
 
     st.divider()
 
-    render_status_display(status)
+    # Progress used to be a snapshot taken once on page load: a stack that ran
+    # for two minutes sat at whatever percentage it had reached when the page
+    # rendered, and only changed if the user manually reloaded.
+    if is_running:
+        @st.fragment(run_every=3)
+        def _running_status():
+            live = get_stacking_status() or status
+            render_status_display(live)
+            if not live.get("running") and live.get("latest_result"):
+                render_result(live["latest_result"])
+                st.rerun()
 
-    st.divider()
-
-    if latest_result:
-        render_result(latest_result)
+        _running_status()
     else:
-        st.info("No stacking results yet. Start a session and add frames above.")
+        render_status_display(status)
+        st.divider()
+        latest_result = status.get("latest_result")
+        if latest_result:
+            render_result(latest_result)
+        else:
+            st.info("No stacking results yet. Start a session and add frames above.")
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +119,18 @@ def get_stacking_status() -> Optional[Dict[str, Any]]:
     except Exception as exc:
         logger.error("Error getting stacking status: %s", exc)
         return None
+
+
+def list_gallery_frames(limit: int = 50) -> list[dict]:
+    """Recent gallery records, for the Add Frame picker."""
+    try:
+        resp = requests.get(f"{BACKEND_URL}/api/gallery/", params={"limit": limit}, timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            return data if isinstance(data, list) else []
+    except Exception as exc:
+        logger.debug("Gallery frame lookup failed: %s", exc)
+    return []
 
 
 def get_default_config() -> Optional[Dict[str, Any]]:
@@ -254,11 +286,42 @@ def render_session_controls(is_running: bool, status: Dict[str, Any]) -> None:
             abort_stacking()
 
     if st.session_state.get("show_add_frame"):
+        frames = list_gallery_frames()
+        if frames:
+            # The backend stacks files it can see on its own filesystem, so the
+            # gallery records (which are backend paths) are the only values a
+            # user can realistically supply. Typing a path by hand used to be
+            # the only option, and it expected something like
+            # /data/seestar/captures/m31_001.png that exists in no container.
+            with st.form("add_frame_form", clear_on_submit=True):
+                labels = {
+                    f"{rec['captured_at']}  {Path(rec['png_path']).name}": rec["png_path"]
+                    for rec in frames
+                    if rec.get("png_path")
+                }
+                chosen = st.multiselect(
+                    "Frames from the gallery",
+                    list(labels),
+                    default=list(labels)[:1],
+                    help="Captured frames recorded by the backend gallery index.",
+                )
+                submitted = st.form_submit_button("Add to session", type="primary")
+                if submitted and chosen:
+                    added = 0
+                    for label in chosen:
+                        if add_frame(labels[label], notify=False):
+                            added += 1
+                    st.session_state.show_add_frame = False
+                    if added:
+                        st.success(f"\u2705 Added {added} frame(s)")
+                        st.rerun()
+                    else:
+                        st.error("Backend refused every selected frame")
+            return
+
         with st.form("add_frame_form", clear_on_submit=True):
-            frame_path = st.text_input(
-                "Frame Path",
-                placeholder="/data/seestar/captures/m31_001.png",
-            )
+            st.caption("Gallery index is empty — enter a backend-side path manually.")
+            frame_path = st.text_input("Frame Path (backend filesystem)")
             submitted = st.form_submit_button("Add")
             if submitted and frame_path:
                 add_frame(frame_path)
@@ -315,12 +378,19 @@ def render_result(result: Dict[str, Any]) -> None:
         st.markdown(f"**Stacked FITS:** `{output_fits}`")
     if output_jpeg:
         st.markdown(f"**Stacked JPEG:** `{output_jpeg}`")
-        try:
-            if os.path.exists(output_jpeg):
+        if os.path.exists(output_jpeg):
+            try:
                 st.image(output_jpeg, caption="Stacked output", use_container_width=True)
-        except Exception as exc:
-            logger.warning("Failed to display stacked image %s: %s", output_jpeg, exc)
-            st.caption(f"Preview unavailable — open `{output_jpeg}` in the Gallery page.")
+            except Exception as exc:
+                logger.warning("Failed to display stacked image %s: %s", output_jpeg, exc)
+                st.caption(f"Preview could not be rendered from `{output_jpeg}`.")
+        else:
+            # This branch used to be unreachable-proof: the UI container never
+            # mounted the backend's data volume, so exists() was always False
+            # and every successful stack showed no image. It is mounted
+            # read-only now; a missing file here means the backend really did
+            # not produce it.
+            st.caption(f"No preview found at `{output_jpeg}` on the backend volume.")
 
     st.info("View the stacked output in the **Gallery** page.")
 
@@ -351,8 +421,12 @@ def start_session(cfg: Dict[str, Any]) -> None:
         st.error(f"Error: {exc}")
 
 
-def add_frame(path: str) -> None:
-    """POST /add-frame to append a frame to the session."""
+def add_frame(path: str, notify: bool = True) -> bool:
+    """POST /add-frame to append a frame to the session.
+
+    Returns True on acceptance. notify=False suppresses the per-frame message
+    so a multi-frame add can report one summary instead of N reruns.
+    """
     try:
         with st.spinner("Adding frame..."):
             response = requests.post(
@@ -361,15 +435,19 @@ def add_frame(path: str) -> None:
                 timeout=5,
             )
         if response.status_code == 200:
-            st.success("✅ Frame added")
-            st.rerun()
-        elif response.status_code == 404:
+            if notify:
+                st.success("\u2705 Frame added")
+                st.rerun()
+            return True
+        if response.status_code == 404:
             st.warning("No active session — start one first")
         else:
             st.error(f"Failed to add frame: {response.status_code} — {response.text}")
+        return False
     except Exception as exc:
         logger.error("Error adding frame: %s", exc)
         st.error(f"Error: {exc}")
+        return False
 
 
 def process_stack() -> None:

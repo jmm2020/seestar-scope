@@ -103,6 +103,11 @@ services:
       - SITE_ELEVATION_M=${SITE_ELEVATION_M:-85}
     volumes:
       - sessions-data:/app/sessions
+      # Read-only view of the backend's data dir. The Stacking page renders the
+      # stacked JPEG by path (views/stacking.py render_result); that path lives
+      # in the gallery-db volume, which only the backend mounted, so the
+      # preview could never resolve from the UI container.
+      - gallery-db:/app/data:ro
     depends_on:
       seestar-portal-backend:
         condition: service_healthy
