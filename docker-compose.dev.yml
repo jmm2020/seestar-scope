@@ -59,6 +59,11 @@ services:
     volumes:
       - ./portal:/app
       - ./portal/backend:/app/backend
+    # The UI image's HEALTHCHECK curls :8502; this container runs no server, so
+    # without this it reports "unhealthy" forever and the real stack's status
+    # becomes hard to read at a glance.
+    healthcheck:
+      disable: true
     networks:
       - seestar-net
     profiles:
