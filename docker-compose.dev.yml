@@ -1,0 +1,16 @@
+# Local development override — NOT part of the production stack.
+#
+# Bind-mounts the portal source into the UI container and turns on Streamlit's
+# file watcher so view edits are live at http://127.0.0.1:8502 without an image
+# rebuild. Use it only for the page-by-page portal cleanup:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d seestar-portal-ui
+#
+# Production keeps the baked-image behavior (portal/Dockerfile `COPY . .`).
+services:
+  seestar-portal-ui:
+    volumes:
+      - ./portal:/app
+    command:
+      - "--server.runOnSave=true"
+      - "--server.fileWatcherType=auto"

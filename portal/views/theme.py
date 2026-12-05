@@ -2,26 +2,9 @@
 
 import streamlit as st
 
-# Navigation items with icons - use actual emoji characters
+# Navigation, in sidebar order: page label -> emoji icon.
+# app.py routes on these keys, so a new entry needs a matching branch there.
 NAV_ITEMS = {
-    "Dashboard": "Dashboard",
-    "Conditions": "Conditions",
-    "Live Status": "Live Status",
-    "Sky Map": "Sky Map",
-    "GoTo": "GoTo / Slew",
-    "Imaging": "Imaging",
-    "Stacking": "Stacking",
-    "Focus": "Focus",
-    "Autofocus": "Autofocus",
-    "Plate Solve": "Plate Solve",
-    "Sequence": "Sequence",
-    "Gallery": "Gallery",
-    "Sessions": "Sessions",
-    "Settings": "Settings",
-    "Account": "Account",
-}
-
-NAV_ICONS = {
     "Dashboard": "\u2604\ufe0f",  # comet
     "Conditions": "\U0001f324\ufe0f",  # sun behind small cloud
     "Live Status": "\U0001f4e1",  # satellite antenna
@@ -448,13 +431,11 @@ def render_connection_status(alpaca, stellarium):
 
 
 def render_nav_radio():
-    """Render navigation with icons."""
-    options = list(NAV_ITEMS.keys())
-
+    """Render the sidebar page picker."""
     page = st.radio(
         "Navigation",
-        options,
-        format_func=lambda x: f"{NAV_ICONS[x]}  {x}",
+        list(NAV_ITEMS),
+        format_func=lambda label: f"{NAV_ITEMS[label]}  {label}",
         label_visibility="collapsed",
     )
     return page

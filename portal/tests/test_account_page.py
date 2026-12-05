@@ -1,4 +1,4 @@
-"""Tests for pages/account.py helper functions."""
+"""Tests for views/account.py helper functions."""
 
 import sys
 import unittest.mock as um
@@ -28,7 +28,7 @@ def _make_col_mocks():
 
 
 def _load_account_module():
-    import pages.account as _mod
+    import views.account as _mod
     return _mod
 
 

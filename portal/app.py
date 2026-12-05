@@ -42,12 +42,24 @@ if is_auth_disabled():
     )
 
 if account_gate_required(auth_session.is_authenticated()):
-    from pages.account import render_account
+    from views.account import render_account
 
     render_account()
     st.stop()
 
 # --- Session State Initialization ---
+
+# Stripe redirects land on the portal root with a ?billing= hint. Surface the
+# outcome once, then drop the param so a refresh does not repeat the notice.
+_billing_return = st.query_params.get("billing")
+if _billing_return:
+    st.query_params.clear()
+    _billing_messages = {
+        "success": "Checkout complete.",
+        "cancelled": "Checkout cancelled — no charge was made.",
+        "portal": "Returned from the billing portal.",
+    }
+    st.toast(_billing_messages.get(_billing_return, f"Billing returned: {_billing_return}"))
 
 if "config" not in st.session_state:
     st.session_state.config = load_config()
@@ -80,13 +92,16 @@ stellarium = st.session_state.stellarium
 if not st.session_state.connected and config.auto_connect:
     with st.spinner("\U0001f52d Connecting to Seestar S50..."):
         results = alpaca.connect_all()
-        st.session_state.connected = True
         success_count = sum(1 for v in results.values() if v)
+        # "connected" means at least one device answered — not "we tried".
+        st.session_state.connected = success_count > 0
         if success_count == 5:
             logger.info("All 5 ALPACA devices connected")
-        else:
+        elif success_count:
             failed = [k for k, v in results.items() if not v]
             logger.warning(f"Failed to connect: {', '.join(failed)}")
+        else:
+            logger.warning("No ALPACA devices reachable at %s", config.seestar_ip)
 
 # --- Sidebar ---
 
@@ -96,20 +111,32 @@ with st.sidebar:
     st.divider()
 
     # Connection status with icons
-    if st.session_state.connected:
-        render_connection_status(alpaca, stellarium)
-    else:
-        st.warning("Not connected")
+    if not st.session_state.connected:
+        st.warning(
+            f"\U0001f50c **Scope offline** — nothing answered at "
+            f"`{config.seestar_ip}:{config.seestar_port}`.\n\n"
+            "Check that the S50 is powered on, on the same LAN, and that "
+            "ALPACA is enabled in the Seestar app."
+        )
+    render_connection_status(alpaca, stellarium)
 
     if st.button("\u26a1 Reconnect All", use_container_width=True):
         results = alpaca.connect_all()
-        st.session_state.connected = True
-        st.rerun()
+        up = [d for d, ok in results.items() if ok]
+        st.session_state.connected = bool(up)
+        if not up:
+            st.error("No devices responded. Is the S50 powered on?")
+        else:
+            st.success(f"Connected: {', '.join(up)}")
 
     st.divider()
 
     # Page navigation with icons
     page = render_nav_radio()
+
+# Billing is a sub-view of Account; drop it as soon as we leave Account.
+if page != "Account":
+    st.session_state.pop("show_billing", None)
 
 # --- Page Routing ---
 
@@ -184,6 +211,15 @@ elif page == "Settings":
     render_settings(config, alpaca, stellarium)
 
 elif page == "Account":
-    from pages.account import render_account
+    if st.session_state.get("show_billing"):
+        from views.checkout import render_checkout
 
-    render_account()
+        render_checkout()
+    else:
+        from views.account import render_account
+
+        render_account()
+
+else:
+    # Unknown nav label — surface it instead of rendering a blank page.
+    st.error(f"Unknown page: {page!r}. Check NAV_ITEMS in views/theme.py.")
